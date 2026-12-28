@@ -59,7 +59,22 @@ class RemoteHost(context: Context, address: String, private val token: String, a
     fun call(method: String, vararg args: Pair<String, Any>): JSONObject {
         val body = JSONObject().put("method", method)
         args.forEach { (key, value) -> body.put(key, value) }
-        val connection = endpoint.openConnection() as HttpsURLConnection
+        return post(body, false)
+    }
+
+    fun workspace(session: String, op:String, vararg args:Pair<String,Any>):JSONObject {
+        val action=JSONObject().put("op",op)
+        args.forEach { (key,value) -> action.put(key,value) }
+        return call("workspace","session" to session,"action" to action)
+    }
+
+    fun enroll(invitation:Invitation, name:String):JSONObject =
+        post(JSONObject().put("id",invitation.id).put("code",invitation.code).put("name",name), true)
+            .getJSONObject("data")
+
+    private fun post(body:JSONObject, pairing:Boolean):JSONObject {
+        val url=if(pairing) endpoint.toURI().resolve("/v1/pair").toURL() else endpoint
+        val connection = url.openConnection() as HttpsURLConnection
         try {
             connection.sslSocketFactory = tls
             connection.instanceFollowRedirects = false
@@ -67,7 +82,7 @@ class RemoteHost(context: Context, address: String, private val token: String, a
             connection.readTimeout = 12000
             connection.requestMethod = "POST"
             connection.doOutput = true
-            connection.setRequestProperty("Authorization", "Bearer " + token)
+            if(!pairing) connection.setRequestProperty("Authorization", "Bearer " + token)
             connection.setRequestProperty("Content-Type", "application/json")
             connection.outputStream.use { it.write(body.toString().toByteArray()) }
             check(connection.responseCode == 200) { "HTTP " + connection.responseCode }
