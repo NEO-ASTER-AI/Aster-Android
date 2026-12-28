@@ -378,4 +378,3 @@ class MainActivity : Activity() {
     override fun onDestroy(){generation++;worker.shutdownNow();super.onDestroy()}
     override fun onBackPressed(){navigateBack?.invoke()?:super.onBackPressed()}
 }
-
