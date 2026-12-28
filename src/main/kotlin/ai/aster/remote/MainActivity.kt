@@ -13,6 +13,7 @@ import android.text.InputType
 import android.text.method.ScrollingMovementMethod
 import android.util.Base64
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import org.json.JSONArray
@@ -45,6 +46,10 @@ class MainActivity : Activity() {
         resumePoll=null
         navigateBack=back
         page.removeAllViews()
+        status.textSize=19f
+        status.setTextColor(navy)
+        status.setPadding(0,dp(6),0,dp(6))
+        status.visibility=View.VISIBLE
         status.text="Aster    /    $name"
         scroll.scrollTo(0,0)
         if(back!=null) button(page,"‹  返回",false,back)
@@ -79,8 +84,11 @@ class MainActivity : Activity() {
         setTextColor(navy)
         setHintTextColor(muted)
         isSaveEnabled=false
+        background=round(Color.rgb(244,247,252)).apply { setStroke(dp(1), Color.rgb(219,229,241)) }
+        setPadding(dp(13),dp(12),dp(13),dp(12))
+        minHeight=dp(48)
         if(secret) inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        parent.addView(this)
+        parent.addView(this,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})
     }
     private fun <T> load(job:()->T,success:(T)->Unit){
         val version=generation
@@ -113,12 +121,50 @@ class MainActivity : Activity() {
         alias=null
         ca=null
         role="viewer"
+        val brand=LinearLayout(this).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            setPadding(dp(6),dp(16),dp(6),dp(10))
+        }
+        page.addView(brand)
+        brand.addView(ImageView(this).apply {
+            setImageDrawable(applicationInfo.loadIcon(packageManager))
+        },LinearLayout.LayoutParams(dp(54),dp(54)))
+        val heading=stack().apply { setPadding(dp(14),0,0,0) }
+        brand.addView(heading)
+        label(heading,"Aster",26f).setPadding(0,0,0,0)
+        label(heading,"连接远程工作区",14f).setPadding(0,dp(3),0,0)
+        status.text=""
+        status.setTextColor(Color.rgb(182,48,54))
+        status.textSize=15f
+        status.setPadding(0,0,0,0)
+        val tabs=LinearLayout(this).apply {
+            background=round(Color.rgb(228,235,247))
+            setPadding(dp(4),dp(4),dp(4),dp(4))
+        }
+        page.addView(tabs)
+        fun tab(title:String)=Button(this).apply {
+            text=title
+            textSize=15f
+            isAllCaps=false
+            elevation=0f
+            stateListAnimator=null
+            tabs.addView(this,LinearLayout.LayoutParams(0,dp(44),1f))
+        }
+        val direct=tab("令牌登录")
+        val inviteTab=tab("邀请配对")
         val connect=card()
-        label(connect,"连接工作区",23f)
-        label(connect,"通过 HTTPS 连接服务器或中继",14f)
-        val address=field(connect,"https://")
+        label(connect,"工作区地址",18f)
+        val hint=label(connect,"填写服务器或中继的 HTTPS 地址",14f)
+        val address=field(connect,"https://").apply {
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+        }
         val token=field(connect,"访问令牌",true)
-        button(connect,"连接",true){
+        val login=button(connect,"连接工作区",true){
+            if(address.text.isBlank() || token.text.isBlank()){
+                status.text="请输入服务器地址和访问令牌"
+                return@button
+            }
             val origin=address.text.toString().trim()
             val bearer=token.text.toString().trim()
             val identity=alias
@@ -129,20 +175,23 @@ class MainActivity : Activity() {
                 client
             }){sessions(it)}
         }
+        val paired=stack()
+        page.addView(paired)
         for(origin in devices.origins()){
-            val saved=card()
+            val saved=card(paired)
             label(saved,origin,17f)
             button(saved,"连接已配对设备"){
                 load({RemoteHost(applicationContext,origin,devices.read(origin),null,null)}){sessions(it)}
             }
             button(saved,"移除本地凭据"){devices.forget(origin);connection()}
         }
-        val pairing=card()
+        val pairing=stack()
+        connect.addView(pairing)
         label(pairing,"设备配对",19f)
         label(pairing,"粘贴桌面邀请，确认主机地址后再提交。",14f)
         val link=field(pairing,"aster://pair?…",true)
         val name=field(pairing,"设备名称")
-        button(pairing,"申请配对"){
+        button(pairing,"申请配对",true){
             val invite=runCatching{Invitation(link.text.toString())}.getOrNull()
             val device=name.text.toString().trim()
             if(invite==null||device.isEmpty()){status.text="请检查邀请和设备名称";return@button}
@@ -161,14 +210,46 @@ class MainActivity : Activity() {
                     }
                 }.show()
         }
-        val certificates=card()
-        label(certificates,"证书中继",19f)
+        val relay=card()
+        val certificates=stack()
+        lateinit var toggle:Button
+        toggle=button(relay,"证书中继   ＋"){
+            val opening=certificates.visibility!=View.VISIBLE
+            certificates.visibility=if(opening) View.VISIBLE else View.GONE
+            toggle.text=if(opening) "证书中继   −" else "证书中继   ＋"
+        }
+        relay.addView(certificates)
+        certificates.visibility=View.GONE
+        fun select(inviting:Boolean){
+            status.text=""
+            token.text.clear()
+            link.text.clear()
+            hint.text=if(inviting) "仅当邀请未包含主机时需要填写地址" else "填写服务器或中继的 HTTPS 地址"
+            pairing.visibility=if(inviting) View.VISIBLE else View.GONE
+            for(view in listOf(token,login,paired,relay)){
+                view.visibility=if(inviting) View.GONE else View.VISIBLE
+            }
+            for(tab in listOf(direct,inviteTab)){
+                tab.isSelected=(tab==inviteTab)==inviting
+                tab.background=round(if(tab.isSelected) Color.WHITE else Color.TRANSPARENT)
+                tab.setTextColor(if(tab.isSelected) accent else muted)
+            }
+        }
+        direct.setOnClickListener{if(!direct.isSelected) select(false)}
+        inviteTab.setOnClickListener{if(!inviteTab.isSelected) select(true)}
+        select(false)
         chooseCa=button(certificates,"选择服务器 CA"){
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
                 type="*/*";addCategory(Intent.CATEGORY_OPENABLE)
             },1)
         }
         val certificate=label(certificates,"未选择客户端证书",14f)
+        button(certificates,"清除当前证书"){
+            ca=null
+            alias=null
+            certificate.text="未选择客户端证书"
+            chooseCa.text="选择服务器 CA"
+        }
         button(certificates,"选择设备证书"){
             KeyChain.choosePrivateKeyAlias(this,{v->runOnUiThread{alias=v;certificate.text=v?:"未选择"}},null,null,null as String?,-1,alias)
         }
