@@ -15,7 +15,7 @@ import org.json.JSONObject
 private data class Timeline(val turns:JSONArray, val approvals:JSONArray)
 
 // Rich text is rendered with native spans. Inline HTML stays inert text.
-private fun MainActivity.richText(source:String):CharSequence {
+internal fun MainActivity.richText(source:String):CharSequence {
     val result=SpannableStringBuilder()
     var fence=false
     fun span(value:Any,start:Int,end:Int=result.length){

@@ -98,6 +98,7 @@ class MainActivity : Activity() {
         textSize=15f
         isAllCaps=false
         minWidth=0
+        minimumWidth=0
         minHeight=dp(46)
         elevation=0f
         stateListAnimator=null
@@ -358,7 +359,7 @@ class MainActivity : Activity() {
             if(resultCode==RESULT_OK) data?.data?.takeIf{it.scheme=="content"}?.let{uri->callback?.invoke(uri)}
         }
     }
-    internal fun poll(client:RemoteHost,sid:String,initial:Long?=null,events:(JSONArray,Boolean)->Unit){
+    internal fun poll(client:RemoteHost,sid:String?,initial:Long?=null,events:(JSONArray,Boolean)->Unit){
         var cursor=initial
         var first=true
         fun cycle(){
@@ -368,7 +369,9 @@ class MainActivity : Activity() {
             load({runCatching{
                 if(after==null) Pair(client.call("status").getJSONObject("data").getLong("cursor"),JSONArray())
                 else {
-                    val batch=client.call("events","session" to sid,"after" to after,"wait_ms" to 900).getJSONArray("data")
+                    val batch=if(sid==null)
+                        client.call("events","after" to after,"wait_ms" to 4000).getJSONArray("data")
+                    else client.call("events","session" to sid,"after" to after,"wait_ms" to 900).getJSONArray("data")
                     Pair(if(batch.length()==0)after else batch.getJSONObject(batch.length()-1).getLong("seq"),batch)
                 }
             }}){result->
@@ -378,7 +381,12 @@ class MainActivity : Activity() {
                     if(first||batch.length()>0)events(batch,first)
                     cursor=next
                     first=false
-                }.onFailure{status.text="连接中断  ·  正在重试"}
+                }.onFailure{
+                    if(it.message=="HTTP 401" || it.message=="HTTP 403"){
+                        connection()
+                        report(it)
+                    } else status.text="连接中断  ·  正在重试"
+                }
                 page.postDelayed({if(pollEpoch==version)cycle()},if(result.isSuccess)100L else 2500L)
             }
         }

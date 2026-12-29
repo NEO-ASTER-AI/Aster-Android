@@ -33,7 +33,7 @@ internal class Palette(context: Context) {
 }
 
 // The orbit motif is drawn in device pixels, so it stays crisp on large displays.
-internal class AsterBanner(context: Context) : View(context) {
+internal class AsterBanner(context: Context, private val backdrop:Boolean=false) : View(context) {
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
     private val mark = Path()
     private val sky = Color.rgb(136,172,255)
@@ -42,7 +42,7 @@ internal class AsterBanner(context: Context) : View(context) {
     private val typeScale = resources.configuration.fontScale.coerceIn(0.9f,1.3f)
     private var gradient: Shader? = null
 
-    init { contentDescription="Aster，连接远程工作区" }
+    init { if (!backdrop) contentDescription="Aster，连接远程工作区" }
 
     override fun onSizeChanged(w:Int,h:Int,oldw:Int,oldh:Int) {
         gradient = LinearGradient(0f,0f,w.toFloat(),h.toFloat(),
@@ -59,7 +59,10 @@ internal class AsterBanner(context: Context) : View(context) {
         canvas.save()
         canvas.scale(density,density)
         canvas.save()
-        canvas.translate(w-72,h*.5f)
+        if(backdrop) {
+            canvas.translate(w-49,42f)
+            canvas.scale(.64f,.64f)
+        } else canvas.translate(w-72,h*.5f)
         brush.strokeWidth=0.9f
         brush.style=Paint.Style.STROKE
         for (i in 0..2) {
@@ -94,6 +97,7 @@ internal class AsterBanner(context: Context) : View(context) {
         brush.color=Color.WHITE
         canvas.drawCircle(0f,0f,3f,brush)
         canvas.restore()
+        if(backdrop){canvas.restore();return}
         brush.typeface=Typeface.create("sans-serif",Typeface.BOLD)
         brush.textSize=29*typeScale
         canvas.drawText("Aster",21f,h*.5f+1,brush)
@@ -116,6 +120,10 @@ internal fun stateName(state: String) = when (state) {
     "approved" -> "已批准"
     "rejected" -> "已拒绝"
     "pending" -> "待审批"
+    "question" -> "等待回答"
+    "answered" -> "已回答"
+    "approval" -> "待审批"
+    "ready" -> "已就绪"
     "idle" -> "就绪"
     else -> state
 }
