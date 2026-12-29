@@ -9,6 +9,10 @@ image='system-images;android-35;google_apis;x86_64'
 sdkmanager "$image" emulator
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 avdmanager create avd -n aster -p "$ANDROID_AVD_HOME/aster.avd" -k "$image" -d pixel_6 <<<no
+# The Pixel 6 profile reserves 6 GiB of userdata by default, even with -partition-size.
+config="$ANDROID_AVD_HOME/aster.avd/config.ini"
+sed -i -E '/^disk\.dataPartition\.size[[:space:]]*=/d' "$config"
+printf '\ndisk.dataPartition.size=2048M\n' >> "$config"
 # Ensure both SDK tools resolve the same AVD registry across command-line tools versions.
 if [[ ! -f $ANDROID_AVD_HOME/aster.ini ]]; then
   test -s "$ANDROID_AVD_HOME/aster.avd/config.ini"
