@@ -165,11 +165,6 @@ class MainActivity : Activity() {
             fitsSystemWindows=true
             setBackgroundColor(colors.background)
         }
-        if (android.os.Build.VERSION.SDK_INT >= 30) {
-            val bars=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if(colors.night) 0 else bars,bars)
-        }
         val root=stack().apply { setPadding(dp(16),dp(6),dp(16),dp(10)) }
         surface.addView(root,FrameLayout.LayoutParams(
             if(resources.configuration.screenWidthDp>740) dp(720) else -1, -1,Gravity.CENTER_HORIZONTAL))
@@ -190,6 +185,11 @@ class MainActivity : Activity() {
         dock=stack()
         root.addView(dock,LinearLayout.LayoutParams(-1,-2))
         setContentView(surface)
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            val bars=android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if(colors.night) 0 else bars,bars)
+        }
         if(android.os.Build.VERSION.SDK_INT>=33){
             onBackInvokedDispatcher.registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
