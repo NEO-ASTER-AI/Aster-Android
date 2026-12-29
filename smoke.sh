@@ -46,7 +46,7 @@ adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb install apps/android/build/outputs/apk/debug/*.apk
 adb shell am start -W -n io.github.neoasterai.aster/ai.aster.remote.MainActivity
-sleep 4
+sleep 6
 mkdir -p screens
 adb exec-out screencap -p > screens/login.png
 adb shell uiautomator dump /sdcard/login.xml
@@ -66,7 +66,7 @@ adb pull /sdcard/pair.xml pair.xml
 grep -q 申请配对 pair.xml
 adb shell pidof io.github.neoasterai.aster
 adb shell cmd uimode night yes
-sleep 2
+sleep 5
 adb exec-out screencap -p > screens/dark.png
 adb shell cmd uimode night no
 sleep 2
