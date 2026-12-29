@@ -2,10 +2,19 @@
 # Run only on the temporary GitHub Actions runner with an empty emulator.
 set -euo pipefail
 export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+export ANDROID_USER_HOME="$RUNNER_TEMP/aster-android"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 image='system-images;android-35;google_apis;x86_64'
 sdkmanager "$image" emulator
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
-avdmanager create avd -n aster -k "$image" -d pixel_6 <<<no
+avdmanager create avd -n aster -p "$ANDROID_AVD_HOME/aster.avd" -k "$image" -d pixel_6 <<<no
+# Ensure both SDK tools resolve the same AVD registry across command-line tools versions.
+if [[ ! -f $ANDROID_AVD_HOME/aster.ini ]]; then
+  test -s "$ANDROID_AVD_HOME/aster.avd/config.ini"
+  printf 'avd.ini.encoding=UTF-8\npath=%s/aster.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/aster.ini"
+fi
+emulator -list-avds | grep -Fx aster
 df -h "$HOME"
 adb start-server
 emulator -accel-check
