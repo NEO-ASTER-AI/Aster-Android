@@ -6,12 +6,26 @@ image='system-images;android-35;google_apis;x86_64'
 sdkmanager "$image" emulator
 if [[ ! -w /dev/kvm ]]; then sudo chown "$(id -un)" /dev/kvm; fi
 avdmanager create avd -n aster -k "$image" -d pixel_6 <<<no
-emulator -avd aster -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
+df -h "$HOME"
+adb start-server
+emulator -accel-check
+emulator -avd aster -no-window -no-audio -no-snapshot -no-boot-anim \
+    -gpu swiftshader -no-metrics -camera-back none -camera-front none \
+    -cores 2 -memory 2048 -partition-size 2048 > emulator.log 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
-timeout 200 adb wait-for-device
-for _ in $(seq 1 100); do
-  if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
+cleanup() {
+  result=$?
+  if (( result != 0 )); then
+    tail -100 emulator.log
+    adb devices
+    timeout 5 adb logcat -d -b crash -t 40 || true
+  fi
+  kill "$pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+for _ in $(seq 1 120); do
+  kill -0 "$pid" || exit 1
+  if timeout 5 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
   sleep 2
 done
 adb shell getprop sys.boot_completed | grep -q 1
