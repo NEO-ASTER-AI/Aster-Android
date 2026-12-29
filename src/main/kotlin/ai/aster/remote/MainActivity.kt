@@ -10,6 +10,8 @@ import android.net.Uri
 import android.os.Bundle
 import android.security.KeyChain
 import android.text.InputType
+import android.text.TextWatcher
+import android.text.Editable
 import android.text.method.ScrollingMovementMethod
 import android.util.Base64
 import android.view.Gravity
@@ -72,7 +74,11 @@ class MainActivity : Activity() {
         text=title
         textSize=15f
         isAllCaps=false
-        background=round(if(primary)accent else Color.rgb(232,239,254))
+        elevation=0f
+        stateListAnimator=null
+        background=android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(Color.argb(36,18,46,96)),
+            round(if(primary)accent else Color.rgb(232,239,254)),null)
         setTextColor(if(primary)Color.WHITE else accent)
         setPadding(dp(14),dp(9),dp(14),dp(9))
         setOnClickListener{action()}
@@ -103,16 +109,20 @@ class MainActivity : Activity() {
     }
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        val root=stack().apply{
+        // Apply content padding inside the surface that consumes system bar insets.
+        val surface=FrameLayout(this).apply {
             fitsSystemWindows=true
             setBackgroundColor(Color.rgb(245,248,253))
-            setPadding(dp(16),dp(14),dp(16),dp(12))
         }
+        val root=stack().apply {
+            setPadding(dp(16),dp(6),dp(16),dp(12))
+        }
+        surface.addView(root)
         status=label(root,"Aster",19f)
         page=stack()
         scroll=ScrollView(this).apply{addView(page)}
         root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        setContentView(root)
+        setContentView(surface)
         connection()
     }
 
@@ -244,15 +254,25 @@ class MainActivity : Activity() {
             },1)
         }
         val certificate=label(certificates,"未选择客户端证书",14f)
-        button(certificates,"清除当前证书"){
+        fun clearCertificate(){
             ca=null
             alias=null
             certificate.text="未选择客户端证书"
             chooseCa.text="选择服务器 CA"
         }
+        address.addTextChangedListener(object:TextWatcher {
+            override fun beforeTextChanged(text:CharSequence?,start:Int,count:Int,after:Int) = Unit
+            override fun onTextChanged(text:CharSequence?,start:Int,before:Int,count:Int) = Unit
+            override fun afterTextChanged(text:Editable?){
+                token.text.clear()
+                clearCertificate()
+                status.text=""
+            }
+        })
         button(certificates,"选择设备证书"){
             KeyChain.choosePrivateKeyAlias(this,{v->runOnUiThread{alias=v;certificate.text=v?:"未选择"}},null,null,null as String?,-1,alias)
         }
+        button(certificates,"清除当前证书"){ clearCertificate() }
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
