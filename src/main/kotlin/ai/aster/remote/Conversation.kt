@@ -209,9 +209,7 @@ private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft) {
         }
     }
     small(controls,"记忆库"){library(client,id,draft){changed()}}
-    val space=View(this)
-    controls.addView(space)
-    space.flex()
+    controls.addView(Space(this),LinearLayout.LayoutParams(0,0,1f))
     var busy=false
     lateinit var send:Button
     send=button(controls,"发送",true){
