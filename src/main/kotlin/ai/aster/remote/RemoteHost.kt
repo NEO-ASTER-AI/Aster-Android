@@ -39,6 +39,13 @@ class RemoteHost(context: Context, address: String, private val token: String, a
         }
         origin.resolve("/v1/call").toURL()
     }
+    val addressLabel:String = endpoint.authority
+    internal val drafts=mutableMapOf<String,TurnDraft>()
+    fun memory(session:String,op:String,vararg args:Pair<String,Any>): JSONObject {
+        val action=JSONObject().put("op",op)
+        args.forEach { (key,value) -> action.put(key,value) }
+        return call("memory","session" to session,"action" to action)
+    }
     private val tls = SSLContext.getInstance("TLS").apply {
         require((alias == null) == (ca == null)) { "Select both server CA and device identity" }
         val trust = ca?.let {

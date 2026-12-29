@@ -61,3 +61,9 @@ adb shell uiautomator dump /sdcard/pair.xml
 adb pull /sdcard/pair.xml pair.xml
 grep -q 申请配对 pair.xml
 adb shell pidof io.github.neoasterai.aster
+adb shell cmd uimode night yes
+sleep 2
+adb exec-out screencap -p > screens/dark.png
+adb shell cmd uimode night no
+sleep 2
+python3 tests/mobile_fixture.py android
