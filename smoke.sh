@@ -52,7 +52,7 @@ adb exec-out screencap -p > screens/login.png
 adb shell uiautomator dump /sdcard/login.xml
 adb pull /sdcard/login.xml login.xml
 link='aster://pair?id=00000000-0000-4000-8000-000000000000&code=009811&host=https%3A%2F%2Fexample.org'
-adb shell am start -W -a android.intent.action.VIEW -d "$link" io.github.neoasterai.aster
+adb shell am start -W -a android.intent.action.VIEW -d "'$link'" -p io.github.neoasterai.aster
 sleep 1
 adb exec-out screencap -p > screens/pairing.png
 adb shell uiautomator dump /sdcard/pair.xml
