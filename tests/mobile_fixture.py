@@ -218,8 +218,12 @@ shell="/bin/sh"
 def android_copy(root):
     # A throwaway project; never edit the normal manifest or any artifact staging area.
     folder = root / "android-tests"
-    shutil.copytree(ROOT / "apps/android", folder, ignore=shutil.ignore_patterns(
-        ".gradle", ".kotlin", "build", "local.properties"))
+    for name in ("src", "build.gradle.kts", "settings.gradle.kts"):
+        source = ROOT / name
+        if source.is_dir():
+            shutil.copytree(source, folder / name, ignore=shutil.ignore_patterns("build"))
+        else:
+            shutil.copyfile(source, folder / name)
     gradle = folder / "build.gradle.kts"
     # The ordinary APK and fixture can be built with distinct debug keystores.
     regular = 'applicationId = "io.github.neoasterai.aster"'

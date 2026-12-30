@@ -44,7 +44,7 @@ done
 adb shell getprop sys.boot_completed | grep -q 1
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-adb install apps/android/build/outputs/apk/debug/*.apk
+adb install build/outputs/apk/debug/*.apk
 adb shell am start -W -n io.github.neoasterai.aster/ai.aster.remote.MainActivity
 sleep 6
 mkdir -p screens

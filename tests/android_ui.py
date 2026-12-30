@@ -1,4 +1,4 @@
-"""Instrument only the ephemeral Android emulator created in apps/android/smoke.sh."""
+"""Instrument only the ephemeral Android emulator created in smoke.sh."""
 from pathlib import Path
 import os
 import re

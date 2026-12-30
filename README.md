@@ -7,10 +7,10 @@ Aster 的原生 Android 客户端，使用 Kotlin 和 Android View。Server、De
 需要 JDK 21、Gradle 9.2.1 和项目配置的 Android SDK。
 
 ```sh
-gradle -p apps/android assembleDebug bundleDebug
+gradle -p . assembleDebug bundleDebug
 ```
 
-原生工程位于 `apps/android`，保留深链配对、会话、审批、工作区和终端实现。签名与发布见 [SIGNING](docs/SIGNING.md)。
+原生工程位于仓库根目录，保留深链配对、会话、审批、工作区和终端实现。签名与发布见 [SIGNING](docs/SIGNING.md)。
 
 ## 测试
 
@@ -26,4 +26,4 @@ python3 tests/mobile_fixture.py jvm
 python3 tests/mobile_fixture.py check
 ```
 
-临时 Android 模拟器流程由 `apps/android/smoke.sh` 和 `tests/android_ui.py` 驱动，只在隔离 CI 环境运行。CI 自动从主仓构建与当前平台匹配的 Server，不依赖主仓中的移动工作流。
+临时 Android 模拟器流程由 `smoke.sh` 和 `tests/android_ui.py` 驱动，只在隔离 CI 环境运行。CI 自动从主仓构建与当前平台匹配的 Server，不依赖主仓中的移动工作流。

@@ -11,7 +11,7 @@ import tempfile
 
 from verify_android import ROOT, verify
 
-APP = ROOT / "apps/android"
+APP = ROOT
 INPUTS = ("ASTER_KEYSTORE", "ASTER_KEY_ALIAS", "ASTER_STORE_PASSWORD", "ASTER_KEY_PASSWORD")
 
 

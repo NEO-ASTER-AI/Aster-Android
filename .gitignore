@@ -8,3 +8,7 @@
 __pycache__/
 
 /.aster-core/
+/.gradle/
+/.kotlin/
+/build/
+/local.properties

@@ -29,7 +29,7 @@ dependencies {
 
 def lib = layout.buildDirectory.dir('lib')
 def classes = layout.buildDirectory.dir('classes')
-def sources = files(fileTree('../../apps/android/src/main/kotlin') { include '**/*.kt' },
+def sources = files(fileTree('../../src/main/kotlin') { include '**/*.kt' },
                     fileTree('src') { include '**/*.kt' })
 
 tasks.register('extractRuntime', Sync) {
