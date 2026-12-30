@@ -94,6 +94,7 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
         val position=scroll.scrollY
         first=false
         top.removeAllViews()
+        pendingQuestion(client,top,id,name,history)
         turns.removeAllViews()
         for(i in 0 until approvals.length()){
             val item=approvals.getJSONObject(i)
@@ -160,6 +161,7 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
                 layoutParams=LinearLayout.LayoutParams(-2,-2)
                 setTextColor(when(state){"completed"->colors.good;"failed"->colors.danger;else->colors.tint})
             }
+            questionReceipts(turn,answer)
             val output=turn.getString("output")
             if(output.isNotEmpty()) label(answer,"",15f).text=richText(output)
             if(!turn.isNull("error")) label(answer,turn.getString("error")).setTextColor(colors.danger)

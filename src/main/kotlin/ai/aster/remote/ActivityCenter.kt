@@ -12,6 +12,7 @@ import java.util.Locale
 private data class NoticeType(val title:String,val group:Int)
 private fun typeOf(kind:String)=when(kind) {
     "PermissionRequested"->NoticeType("请求审批",2)
+    "AgentQuestion"->NoticeType("Agent 提问",2)
     "WorkflowQuestion"->NoticeType("等待回答",2)
     "WorkflowFailed"->NoticeType("工作流失败",3)
     "TaskFailed"->NoticeType("执行失败",3)
@@ -95,7 +96,7 @@ internal fun MainActivity.inbox(client:RemoteHost,initial:Int=0) {
             label(actions,if(seen)"已读" else "●  未读",13f).apply{flex();if(!seen)setTextColor(colors.tint)}
             small(actions,if(seen)"标为未读" else "标为已读"){toggle(item.getLong("seq"),!seen)}
             small(actions,when(item.getString("kind")){
-                "WorkflowQuestion"->"查看提问"
+                "AgentQuestion","WorkflowQuestion"->"查看提问"
                 "ArtifactCommented"->"查看评论"
                 else->"查看"
             }){open(item)}
