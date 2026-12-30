@@ -63,7 +63,9 @@ internal fun MainActivity.sessions(client:RemoteHost){
     val counts=row(host)
     val actions=row(page).apply{setPadding(0,dp(12),0,0)}
     val notices=small(actions,"收件箱"){inbox(client)}.apply{flex()}
-    small(actions,"模型用量"){usage(client)}.apply{flex(8)}
+    small(actions,"Agent 管理"){agentDirectory(client)}.apply{flex(7)}
+    small(actions,"模型用量"){usage(client)}.apply{flex(7)}
+    for(i in 0 until actions.childCount)actions.getChildAt(i).setPadding(dp(3),dp(6),dp(3),dp(6))
     val search=row(page)
     search.setPadding(0,dp(12),0,dp(4))
     val query=field(search,"搜索标题、Agent 或最近的任务").apply {setSingleLine();flex()}
@@ -78,6 +80,7 @@ internal fun MainActivity.sessions(client:RemoteHost){
         val board=model?:return
         val agents=board.info.getJSONArray("agents")
         val names=List(agents.length()){agents.getString(it)}
+        val paused=agentProfiles(board.info).filter{it.state?.enabled==false}.map{it.name}.toSet()
         val q=query.text.toString().trim()
         cards.removeAllViews()
         for(i in 0 until filters.childCount){
@@ -123,6 +126,7 @@ internal fun MainActivity.sessions(client:RemoteHost){
                     item.optInt("pending")>0->"待审批"
                     item.optInt("questions")>0->"等待回答"
                     item.optBoolean("paused")->"队列暂停"
+                    agent in paused && item.optLong("queued")>0 && item.optString("state")!="running"->"Agent 已暂停"
                     else->stateName(item.optString("state"))
                 }
                 label(head,"●  $state",13f).apply{
@@ -209,7 +213,7 @@ internal fun MainActivity.promptDialog(title:String,hint:String,initial:String="
         .setPositiveButton("确定"){_,_->entry.text.toString().trim().takeIf { it.isNotEmpty() }?.let(accept)}.show()
 }
 
-private fun MainActivity.createSession(client:RemoteHost,names:List<String>,parent:JSONObject?=null,mode:String="启动子代理"){
+internal fun MainActivity.createSession(client:RemoteHost,names:List<String>,parent:JSONObject?=null,mode:String="启动子代理"){
     val kind=when(mode){"任务交接"->"handoff";"侧边会话"->"side";else->"subagent"}
     val body=stack().apply{setPadding(dp(22),dp(4),dp(22),0)}
     label(body,"Agent",14f)

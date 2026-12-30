@@ -42,8 +42,11 @@ internal fun MainActivity.inbox(client:RemoteHost,initial:Int=0) {
     var busy=false
     var refresh=false
     var limit=20
+    // Keep this screen and generation alive while read receipts arrive. A user
+    // can open a document before the preceding mark-as-read has returned.
+    lateinit var refreshList:()->Unit
     fun toggle(seq:Long,seen:Boolean){
-        load({client.call("set_notice","seq" to seq,"seen" to seen)}){inbox(client,current)}
+        load({client.call("set_notice","seq" to seq,"seen" to seen)}){refreshList()}
     }
     fun open(item:JSONObject){
         val back={inbox(client,current)}
@@ -111,21 +114,21 @@ internal fun MainActivity.inbox(client:RemoteHost,initial:Int=0) {
     mark.setOnClickListener{
         if(notices.length()>0){
             val latest=notices.getJSONObject(0).getLong("seq")
-            load({client.call("mark_read","through" to latest)}){inbox(client,current)}
+            load({client.call("mark_read","through" to latest)}){refreshList()}
         }
     }
-    fun update(){
+    refreshList=fun(){
         if(busy){refresh=true;return}
         busy=true
         load({client.call("inbox").getJSONArray("data")},{busy=false;report(it)}){
             busy=false
             notices=it
             render()
-            if(refresh){refresh=false;update()}
+            if(refresh){refresh=false;refreshList()}
         }
     }
     poll(client,null){batch,first->
-        if(first || (0 until batch.length()).any{typeOf(batch.getJSONObject(it).getString("kind")).title!="会话动态"})update()
+        if(first || (0 until batch.length()).any{typeOf(batch.getJSONObject(it).getString("kind")).title!="会话动态"})refreshList()
     }
 }
 
