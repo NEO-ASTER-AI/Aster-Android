@@ -93,10 +93,15 @@ internal data class Note(
 
 // The same immutable request can be retried after a connection interruption.
 internal data class TurnRequest(
-    val id:String, val text:String, val files:List<StagedFile>, val memories:List<Note>
+    val id:String, val text:String, val files:List<StagedFile>, val memories:List<Note>, val steerTask:String?=null
 ){
     fun send(client:RemoteHost,session:String):JSONObject {
         if(text.isBlank() || text.toByteArray().size>65536) throw UserMessage("任务内容须在 1 到 65536 字节之间")
+        if(steerTask!=null) {
+            if(files.isNotEmpty() || memories.isNotEmpty())throw UserMessage("带附件或记忆的任务请加入队列")
+            if(text.toByteArray().size>16384)throw UserMessage("补充指令最多 16 KiB")
+            return client.call("steer","session" to session,"task" to steerTask,"id" to id,"text" to text)
+        }
         if(files.isEmpty() && memories.isEmpty()) return client.call("submit",
             "session" to session,"id" to id,"prompt" to text)
         return client.call("compose","session" to session,"id" to id, "prompt" to text,
@@ -116,10 +121,10 @@ internal class TurnDraft {
             throw UserMessage("文本合计上限 256 KiB")
         files+=file
     }
-    fun request():TurnRequest {
+    fun request(steerTask:String?=null):TurnRequest {
         val current=pending
-        if(current!=null && current.text==text && current.files==files && current.memories==memories) return current
-        return TurnRequest(UUID.randomUUID().toString(),text,files.toList(),memories.toList()).also{pending=it}
+        if(current!=null && current.steerTask==steerTask && current.text==text && current.files==files && current.memories==memories) return current
+        return TurnRequest(UUID.randomUUID().toString(),text,files.toList(),memories.toList(),steerTask).also{pending=it}
     }
     fun accept(request:TurnRequest) {
         if(request!=pending)return

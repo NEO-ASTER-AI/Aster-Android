@@ -78,7 +78,7 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
     val turns=stack()
     page.addView(top)
     page.addView(turns)
-    if(role!="viewer") compose(client,id,draft)
+    val updateComposer=if(role!="viewer")compose(client,id,draft) else null
     var first=true
     var busy=false
     var retry=false
@@ -87,6 +87,9 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
     fun display(snapshot:Timeline){
         val history=snapshot.turns
         val approvals=snapshot.approvals
+        val active=(0 until history.length()).map{history.getJSONObject(it)}
+            .firstOrNull{it.getString("state")=="running"}
+        updateComposer?.invoke(active)
         val bottom=first || !scroll.canScrollVertically(1)
         val position=scroll.scrollY
         first=false
@@ -128,6 +131,23 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
                             requireNotNull(contentResolver.openOutputStream(uri,"wt")).use{it.write(bytes)}
                         }){ Toast.makeText(this,"已保存附件",Toast.LENGTH_SHORT).show() }
                     }
+                }
+            }
+            turn.optJSONArray("steering")?.let{items->
+                for(index in 0 until items.length()){
+                    val item=items.getJSONObject(index)
+                    val (summary,tone)=when(item.getString("state")){
+                        "pending"->Pair("等待发送",muted)
+                        "sending"->Pair("等待回执",colors.tint)
+                        "injected"->Pair("已送达",colors.good)
+                        "prompt_required"->Pair("需另发一轮",colors.warning)
+                        "rejected"->Pair("Agent 已拒绝",colors.danger)
+                        "unsent"->Pair("未发送",colors.warning)
+                        else->Pair("送达未知",colors.warning)
+                    }
+                    val note=card(turns)
+                    label(note,"本轮补充  ·  $summary",14f).setTextColor(tone)
+                    label(note,item.getString("text"))
                 }
             }
             val answer=card(turns)
@@ -181,8 +201,12 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
     poll(client,id){_,_->refresh()}
 }
 
-private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft) {
+private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft):(JSONObject?)->Unit {
     val box=card(dock)
+    var target:String?=null
+    val supplement=row(box).apply{visibility=View.GONE}
+    label(supplement,"本轮可以补充文字",13f).apply{setTextColor(colors.good);flex()}
+    val steer=small(supplement,"补充本轮"){}
     val refs=row(box)
     val text=field(box,"输入任务…").apply{
         maxLines=5
@@ -191,6 +215,7 @@ private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft) {
         observe { draft.text=it }
     }
     fun changed(){
+        supplement.visibility=if(target!=null && draft.files.isEmpty() && draft.memories.isEmpty())View.VISIBLE else View.GONE
         refs.removeAllViews()
         val size=draft.memories.size+draft.files.size
         if(size==0)return
@@ -212,15 +237,17 @@ private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft) {
     controls.addView(Space(this),LinearLayout.LayoutParams(0,0,1f))
     var busy=false
     lateinit var send:Button
-    send=button(controls,"发送",true){
-        if(busy || text.text.isBlank())return@button
-        val request=draft.request()
+    fun submit(task:String?) {
+        if(busy || text.text.isBlank())return
+        val request=draft.request(task)
         busy=true
         send.isEnabled=false
+        steer.isEnabled=false
         load({request.send(client,id)},{error->
             busy=false
             send.isEnabled=true
-            report(error)
+            steer.isEnabled=true
+            if(task!=null && error.message=="HTTP 400")status.text="本轮未接受指令，草稿已保留" else report(error)
         }){
             draft.accept(request)
             if(text.text.toString()==request.text) text.text.clear()
@@ -228,7 +255,15 @@ private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft) {
             changed()
             busy=false
             send.isEnabled=true
+            steer.isEnabled=true
             scroll.post { scroll.scrollTo(0,page.height) }
         }
-    }.apply{layoutParams=LinearLayout.LayoutParams(-2,-2)}
+    }
+    send=button(controls,"发送",true){submit(null)}.apply{layoutParams=LinearLayout.LayoutParams(-2,-2)}
+    steer.setOnClickListener{target?.let{submit(it)}}
+    return {running->
+        target=running?.takeIf{it.optBoolean("steerable") && it.isNull("approval")}?.getString("id")
+        send.text=if(running==null)"发送" else "排队"
+        changed()
+    }
 }
