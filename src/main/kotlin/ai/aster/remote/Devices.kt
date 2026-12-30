@@ -5,6 +5,7 @@ import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.net.URI
 import java.security.KeyStore
 import java.util.UUID
 import javax.crypto.Cipher
@@ -22,6 +23,12 @@ class Invitation(input: String) {
             url.fragment == null && url.queryParameterNames.all { it in listOf("host","id","code") &&
             url.getQueryParameters(it).size == 1 } && UUID.fromString(id).toString() == id &&
             code.matches(Regex("[0-9]{6}")))
+        origin?.let {
+            val server = URI(it)
+            require(server.scheme == "https" && server.host != null && server.userInfo == null &&
+                server.query == null && server.fragment == null && server.path in listOf("", "/") &&
+                (server.port == -1 || server.port in 1..65535))
+        }
     }
 }
 

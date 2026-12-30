@@ -51,19 +51,38 @@ mkdir -p screens
 adb exec-out screencap -p > screens/login.png
 adb shell uiautomator dump /sdcard/login.xml
 adb pull /sdcard/login.xml login.xml
-python3 - <<'PY'
-import re, subprocess, xml.etree.ElementTree as ET
-tree = ET.parse("login.xml")
-tabs = {n.get("text"): n for n in tree.iter("node")}
-assert "连接工作区" in tabs
-x, y, w, h = map(int, re.findall(r"\d+", tabs["邀请配对"].get("bounds")))
-subprocess.run(["adb", "shell", "input", "tap", str((x+w)//2), str((y+h)//2)], check=True)
-PY
+link='aster://pair?id=00000000-0000-4000-8000-000000000000&code=009811&host=https%3A%2F%2Fexample.org'
+adb shell am start -W -a android.intent.action.VIEW -d "$link" io.github.neoasterai.aster
 sleep 1
 adb exec-out screencap -p > screens/pairing.png
 adb shell uiautomator dump /sdcard/pair.xml
 adb pull /sdcard/pair.xml pair.xml
 grep -q 申请配对 pair.xml
+! grep -q 确认配对主机 pair.xml
+python3 - <<'PY'
+import re, subprocess, time, xml.etree.ElementTree as ET
+package = "io.github.neoasterai.aster"
+def tap(node):
+    x, y, w, h = map(int, re.findall(r"\d+", node.get("bounds")))
+    subprocess.run(["adb", "shell", "input", "tap", str((x+w)//2), str((y+h)//2)], check=True)
+def dump(name):
+    subprocess.run(["adb", "shell", "uiautomator", "dump", "/sdcard/"+name], check=True)
+    subprocess.run(["adb", "pull", "/sdcard/"+name, name], check=True, stdout=subprocess.DEVNULL)
+    return ET.parse(name)
+tree = ET.parse("pair.xml")
+fields = [n for n in tree.iter("node") if n.get("package") == package and n.get("class") == "android.widget.EditText"]
+assert len(fields) == 3, len(fields)
+tap(fields[-1])
+subprocess.run(["adb", "shell", "input", "text", "Scanner"], check=True)
+subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_BACK"], check=True)
+time.sleep(.5)
+tree = dump("pair-filled.xml")
+tap(next(n for n in tree.iter("node") if n.get("text") == "申请配对"))
+time.sleep(.5)
+tree = dump("pair-confirm.xml")
+assert any(n.get("text") == "https://example.org" for n in tree.iter("node"))
+subprocess.run(["adb", "shell", "input", "keyevent", "KEYCODE_BACK"], check=True)
+PY
 adb shell pidof io.github.neoasterai.aster
 adb shell cmd uimode night yes
 sleep 5

@@ -196,10 +196,31 @@ class MainActivity : Activity() {
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
             ){navigateBack?.invoke()?:finish()}
         }
-        connection()
+        val invitation = scannedInvitation(intent)
+        connection(invitation)
+        if(invitation == null && intent?.action == Intent.ACTION_VIEW && intent.data != null){
+            status.text = "扫码邀请无效，请检查链接"
+        }
+        setIntent(Intent(Intent.ACTION_MAIN))
     }
 
-    internal fun connection(){
+    private fun scannedInvitation(intent:Intent?):String? {
+        val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString ?: return null
+        return link.takeIf { runCatching { Invitation(it) }.isSuccess }
+    }
+
+    override fun onNewIntent(intent:Intent){
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val invitation = scannedInvitation(intent)
+        if(invitation != null) connection(invitation)
+        else if(intent.action == Intent.ACTION_VIEW && intent.data != null){
+            status.text = "扫码邀请无效，请检查链接"
+        }
+        setIntent(Intent(Intent.ACTION_MAIN))
+    }
+
+    internal fun connection(invitation:String?=null){
         change("服务器")
         alias=null
         ca=null
@@ -309,7 +330,8 @@ class MainActivity : Activity() {
         }
         direct.setOnClickListener{if(!direct.isSelected) select(false)}
         inviteTab.setOnClickListener{if(!inviteTab.isSelected) select(true)}
-        select(false)
+        select(!invitation.isNullOrEmpty())
+        link.setText(invitation.orEmpty())
         chooseCa=button(certificates,"选择服务器 CA"){
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
                 type="*/*";addCategory(Intent.CATEGORY_OPENABLE)
