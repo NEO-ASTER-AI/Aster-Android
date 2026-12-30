@@ -1,0 +1,66 @@
+// Exercise the same Kotlin and Android Views on Linux even without an Android SDK.
+// All binaries, including compiled app and test classes, stay under target.
+layout.buildDirectory.set(file('../../target/android-jvm'))
+repositories {
+    mavenCentral {
+        metadataSources {
+            mavenPom()
+            ignoreGradleMetadataRedirection()
+        }
+    }
+    google { content { includeGroupByRegex('androidx\\..*') } }
+}
+configurations {
+    compiler
+    runner
+    androidApi
+    sdkImage
+}
+dependencies {
+    compiler 'org.jetbrains.kotlin:kotlin-compiler-embeddable:2.2.20'
+    runner 'org.jetbrains.kotlin:kotlin-stdlib:2.2.20'
+    runner 'org.robolectric:robolectric:4.18.1'
+    runner 'junit:junit:4.13.2'
+    androidApi 'org.robolectric:android-all:16-robolectric-13921718-2'
+    // Resolve the instrumented API 35 image in Gradle's cache. Robolectric
+    // consumes this local file without starting its own Maven resolver.
+    sdkImage 'org.robolectric:android-all-instrumented:15-robolectric-14663667-2-i7@jar'
+}
+
+def lib = layout.buildDirectory.dir('lib')
+def classes = layout.buildDirectory.dir('classes')
+def sources = files(fileTree('../../apps/android/src/main/kotlin') { include '**/*.kt' },
+                    fileTree('src') { include '**/*.kt' })
+
+tasks.register('extractRuntime', Sync) {
+    from configurations.androidApi
+    configurations.runner.files.each { artifact ->
+        if (artifact.name.endsWith('.aar')) {
+            from(zipTree(artifact)) {
+                include 'classes.jar'
+                rename 'classes.jar', artifact.name + '.jar'
+            }
+        } else {
+            from artifact
+        }
+    }
+    into lib
+}
+tasks.register('prepareSdkImage', Sync) {
+    from configurations.sdkImage
+    into layout.buildDirectory.dir('sdk')
+}
+tasks.register('compileViews', JavaExec) {
+    dependsOn 'extractRuntime', 'prepareSdkImage'
+    classpath configurations.compiler
+    mainClass = 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler'
+    inputs.files(sources)
+    inputs.dir(lib)
+    outputs.dir(classes)
+    doFirst {
+        project.delete(classes)
+        args '-no-stdlib', '-no-reflect', '-jvm-target', '17', '-d', classes.get(),
+            '-classpath', fileTree(lib).asPath
+        args sources.files
+    }
+}

@@ -1,0 +1,80 @@
+name: Android
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: NEO-ASTER-AI/Aster
+          path: .aster-core
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .aster-core
+      - run: cargo build --manifest-path .aster-core/Cargo.toml --locked -p aster-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-fixture-linux
+          path: .aster-core/target/debug/aster-server
+          retention-days: 1
+  android-jvm:
+    needs: fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-fixture-linux
+          path: target/debug
+      - run: chmod +x target/debug/aster-server
+      - run: gradle -p tests/android-jvm --project-cache-dir target/jvm-cache compileViews
+      - run: python3 tests/mobile_fixture.py jvm
+        timeout-minutes: 8
+  android:
+    needs: fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+      - run: gradle -p apps/android assembleDebug bundleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug
+          path: |
+            apps/android/build/outputs/apk/debug/*.apk
+            apps/android/build/outputs/bundle/debug/*.aab
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-fixture-linux
+          path: target/debug
+      - run: chmod +x target/debug/aster-server
+      - name: Verify Android release signing with a disposable upload key
+        run: python3 scripts/sign_android.py --self-test
+        timeout-minutes: 12
+      - name: Test pairing deep links and a live HTTPS workspace
+        run: bash apps/android/smoke.sh
+        timeout-minutes: 16
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screens
+          path: screens/*.png
