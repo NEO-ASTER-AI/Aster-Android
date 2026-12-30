@@ -84,6 +84,7 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
     var retry=false
     var count=30
     var mostRecent:Timeline?=null
+    val expanded=mutableSetOf<String>()
     fun display(snapshot:Timeline){
         val history=snapshot.turns
         val approvals=snapshot.approvals
@@ -157,10 +158,16 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
                 LinearLayout.LayoutParams(dp(25),dp(25)))
             label(heading,"Agent",17f).apply{ setTypeface(typeface,Typeface.BOLD);flex(8) }
             val state=turn.getString("state")
-            label(heading,stateName(state),13f).apply{
-                layoutParams=LinearLayout.LayoutParams(-2,-2)
-                setTextColor(when(state){"completed"->colors.good;"failed"->colors.danger;else->colors.tint})
+            val visibleState=when{
+                state=="running" && turn.pending().isNotEmpty()->"question"
+                state=="running" && !turn.isNull("approval")->"approval"
+                else->state
             }
+            label(heading,stateName(visibleState),13f).apply{
+                layoutParams=LinearLayout.LayoutParams(-2,-2)
+                setTextColor(when(visibleState){"completed"->colors.good;"failed"->colors.danger;"question","approval"->colors.warning;else->colors.tint})
+            }
+            progress(answer,turn,expanded)
             questionReceipts(turn,answer)
             val output=turn.getString("output")
             if(output.isNotEmpty()) label(answer,"",15f).text=richText(output)

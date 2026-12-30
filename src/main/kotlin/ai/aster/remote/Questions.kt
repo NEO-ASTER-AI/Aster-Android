@@ -77,7 +77,7 @@ internal class QuestionDraft(val session:String,val task:String,q:JSONObject){
     fun valid()=fields.all{it.valid()} && payload().toString().toByteArray().size<=16384
 }
 
-private fun JSONObject.pending()=optJSONArray("questions")?.rows().orEmpty().filter{it.getString("state")=="pending"}
+internal fun JSONObject.pending()=optJSONArray("questions")?.rows().orEmpty().filter{it.getString("state")=="pending"}
 
 internal fun MainActivity.pendingQuestion(client:RemoteHost,parent:LinearLayout,session:String,name:String,history:JSONArray){
     val task=history.rows().firstOrNull{it.pending().isNotEmpty()}
