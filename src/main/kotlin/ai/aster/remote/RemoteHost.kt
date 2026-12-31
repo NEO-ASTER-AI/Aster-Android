@@ -41,6 +41,7 @@ class RemoteHost(context: Context, address: String, private val token: String, a
     }
     val addressLabel:String = endpoint.authority
     internal val drafts=mutableMapOf<String,TurnDraft>()
+    internal var projectFilter=""
     internal val questionDrafts=mutableMapOf<String,QuestionDraft>()
     fun memory(session:String,op:String,vararg args:Pair<String,Any>): JSONObject {
         val action=JSONObject().put("op",op)

@@ -91,6 +91,7 @@ internal fun MainActivity.agentDirectory(client:RemoteHost) {
     val cards=stack()
     page.addView(cards)
     var profiles=emptyList<AgentProfile>()
+    var projects=emptyList<HostProject>()
     var syncing=false
     var dirty=false
     var sending=false
@@ -193,7 +194,9 @@ internal fun MainActivity.agentDirectory(client:RemoteHost) {
             }
             if(role!="viewer"){
                 val actions=row(group)
-                small(actions,"新建会话"){createSession(client,listOf(profile.name))}.apply{
+                small(actions,"新建会话"){
+                    createSession(client,listOf(profile.name),projects=projects)
+                }.apply{
                     flex();setPadding(0,dp(6),0,dp(6))
                     contentDescription="使用 ${profile.name} 新建会话"
                 }
@@ -219,11 +222,12 @@ internal fun MainActivity.agentDirectory(client:RemoteHost) {
         syncing=true
         load({
             val info=client.call("status").getJSONObject("data")
-            info.optString("role","viewer") to agentProfiles(info)
-        },{error->syncing=false;summary.text="未能同步  ·  请刷新";report(error);render()}){(device,rows)->
+            Triple(info.optString("role","viewer"),agentProfiles(info),info.projects())
+        },{error->syncing=false;summary.text="未能同步  ·  请刷新";report(error);render()}){(device,rows,availableProjects)->
             syncing=false
             role=device
             profiles=rows
+            projects=availableProjects
             val states=rows.mapNotNull{it.state}
             val paused=states.count{!it.enabled}
             summary.text=if(states.size==rows.size)"${rows.size} 个 Agent  ·  $paused 个暂停  ·  ${roleName(role)}"

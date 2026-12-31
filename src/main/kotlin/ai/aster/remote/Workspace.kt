@@ -7,11 +7,50 @@ import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.util.Base64
 import android.widget.*
+import org.json.JSONArray
 import org.json.JSONObject
 
 private data class Space(val client:RemoteHost,val id:String,val caps:JSONObject) {
     fun enabled(cap:String)=caps.optBoolean(cap)
     fun run(op:String,vararg args:Pair<String,Any>)=client.workspace(id,op,*args)
+}
+
+internal fun workspaceAccess(status:JSONObject,session:JSONObject):JSONObject {
+    val agentAccess=status.optJSONObject("access")?.optJSONObject(session.optString("agent"))?:JSONObject()
+    val project=session.optString("project")
+    if(project.isEmpty())return agentAccess
+    val configured=status.optJSONArray("configured_projects")
+    val managed=status.optBoolean("managed_project_access",false)
+    val projectAccess=status.optJSONObject("project_access")
+    val modern=status.has("configured_projects") || status.has("managed_project_access") ||
+        status.has("project_access")
+    val projects=status.optJSONArray("projects")
+    if(modern && (projects==null || projects.length()==0))return JSONObject()
+    if(projects!=null && projects.length()>0){
+        val entry=(0 until projects.length()).mapNotNull{projects.optJSONObject(it)}
+            .firstOrNull{it.optString("id")==project}?:return JSONObject()
+        val agents=entry.optJSONArray("agents")
+        val agent=session.optString("agent")
+        if(agents==null || (0 until agents.length()).none{agents.optString(it)==agent})return JSONObject()
+    }
+    if(!modern)return agentAccess
+    val override=when{
+        configured!=null->(0 until configured.length()).any{configured.optString(it)==project}
+        status.has("managed_project_access")->managed
+        else->projectAccess?.has(project)==true
+    }
+    if(!override)return agentAccess
+    return projectAccess?.optJSONObject(project)?:JSONObject()
+}
+
+internal fun pendingPush(approvals:JSONArray):Boolean {
+    for(i in 0 until approvals.length()){
+        val item=approvals.getJSONObject(i)
+        if(item.optString("state") !in listOf("pending","approved") || item.optString("kind")!="git")continue
+        val change=runCatching{JSONObject(item.optString("details")).optJSONObject("change")}.getOrNull()
+        if(change?.optString("operation")=="push")return true
+    }
+    return false
 }
 
 internal fun MainActivity.workspace(client:RemoteHost,id:String){
@@ -20,7 +59,7 @@ internal fun MainActivity.workspace(client:RemoteHost,id:String){
         val status=client.call("status").getJSONObject("data")
         val sessions=client.call("sessions").getJSONArray("data")
         val current=(0 until sessions.length()).map{sessions.getJSONObject(it)}.first{it.getString("id")==id}
-        val access=status.getJSONObject("access").optJSONObject(current.getString("agent"))?:JSONObject()
+        val access=workspaceAccess(status,current)
         Space(client,id,access)
     }){s->
         val menu=card()
@@ -233,19 +272,57 @@ private fun MainActivity.git(s:Space){
         val group=row(actions).apply{setPadding(0,dp(6),0,0)}
         line.forEachIndexed{index,(op,title)->small(group,title){refresh(op)}.flex(index*6)}
     }
-    if(s.enabled("git_write"))button(actions,"申请变更",true){
-        val changes=mutableListOf("stage" to "暂存文件","unstage" to "取消暂存文件","commit" to "提交暂存区",
-            "create_branch" to "创建分支","switch_branch" to "切换分支")
-        if(s.enabled("worktrees"))changes.addAll(listOf("add_worktree" to "创建工作树","remove_worktree" to "移除工作树"))
-        AlertDialog.Builder(this).setTitle("选择 Git 操作").setItems(changes.map{it.second}.toTypedArray()){_,pos->
-            val (op,title)=changes[pos]
-            val (key,hint)=when(op){
-                "commit"->"message" to "提交说明"
-                "stage","unstage"->"path" to "文件的相对路径"
-                else->"branch" to "分支名"
+    if(s.enabled("git_write")){
+        button(actions,"申请变更",true){
+            val changes=mutableListOf("stage" to "暂存文件","unstage" to "取消暂存文件","commit" to "提交暂存区",
+                "create_branch" to "创建分支","switch_branch" to "切换分支")
+            if(s.enabled("worktrees"))changes.addAll(listOf("add_worktree" to "创建工作树","remove_worktree" to "移除工作树"))
+            AlertDialog.Builder(this).setTitle("选择 Git 操作").setItems(changes.map{it.second}.toTypedArray()){_,pos->
+                val (op,title)=changes[pos]
+                val (key,hint)=when(op){
+                    "commit"->"message" to "提交说明"
+                    "stage","unstage"->"path" to "文件的相对路径"
+                    else->"branch" to "分支名"
+                }
+                promptDialog(title,hint){value->gitChange(s,op,key,value)}
+            }.show()
+        }
+        lateinit var push:Button
+        var requesting=false
+        var pending=false
+        fun renderPush(){
+            push.text=if(pending)"推送待审批" else "推送当前分支"
+            push.isEnabled=!requesting && !pending
+        }
+        push=button(actions,"推送当前分支"){
+            if(requesting || pending)return@button
+            requesting=true
+            renderPush()
+            load({
+                val approvals=s.client.call("approvals","session" to s.id).getJSONArray("data")
+                if(pendingPush(approvals))false else {
+                    s.run("git_write","change" to JSONObject().put("operation","push"))
+                    true
+                }
+            },{error->
+                requesting=false
+                renderPush()
+                report(error)
+            }){submitted->
+                requesting=false
+                pending=true
+                renderPush()
+                if(submitted){
+                    Toast.makeText(this,"推送审批已提交  ·  ${stateName("pending")}",Toast.LENGTH_SHORT).show()
+                    thread(s.client,s.id)
+                }
             }
-            promptDialog(title,hint){value->gitChange(s,op,key,value)}
-        }.show()
+        }
+        renderPush()
+        load({pendingPush(s.client.call("approvals","session" to s.id).getJSONArray("data"))},{_ -> }){
+            if(it){pending=true;renderPush()}
+        }
+        label(actions,"仅推送当前分支已配置的 upstream。",13f)
     }
     refresh("git_status")
 }

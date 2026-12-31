@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
@@ -167,16 +168,35 @@ def revoke(controller, device, variable="ASTER_TEST_TOKEN"):
     print("PASS: one-time enrollment, approval, restricted device and revocation", flush=True)
 
 
-def start(folder, controller):
+def start(folder, controller, with_projects=False):
     with socket.socket() as reserve:
         reserve.bind(("127.0.0.1", 0))
         address, port = reserve.getsockname()
-    (folder / "project").mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=folder / "project", check=True)
-    (folder / "project" / "README.md").write_text("Draft")
+    project = folder / "project"
+    project.mkdir()
+    def git(*args, cwd=project):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+    git("init", "-q")
+    git("config", "user.name", "Aster Fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    (project / "README.md").write_text("Draft")
+    git("add", "README.md")
+    git("commit", "-q", "-m", "Initial fixture")
+    branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"],
+                            cwd=project, check=True, capture_output=True, text=True).stdout.strip()
+    remote = folder / "remote.git"
+    git("init", "-q", "--bare", str(remote), cwd=folder)
+    git("remote", "add", "origin", str(remote))
+    git("config", f"branch.{branch}.remote", "origin")
+    git("config", f"branch.{branch}.merge", f"refs/heads/{branch}")
+    os.environ["ASTER_TEST_GIT_REPO"] = str(project)
+    os.environ["ASTER_TEST_GIT_REMOTE"] = str(remote)
+    os.environ["ASTER_TEST_GIT_BRANCH"] = branch
     (folder / "server.toml").write_text(f"""listen="{address}:{port}"
 database="test.sqlite"
 parallel=2
+allow_project_registration=true
+managed_project_access=true
 [agents.local]
 program="/bin/cat"
 cwd="{folder}/project"
@@ -209,6 +229,9 @@ git=true
 git_write=true
 shell="/bin/sh"
 """)
+    if with_projects:
+        (folder / "branch").mkdir()
+        (folder / "branch" / "README.md").write_text("Project checkout")
     process = subprocess.Popen(
         [ROOT / "target" / "debug" / "aster-server", "server.toml"], cwd=folder,
         env={**os.environ, "ASTER_TOKEN": controller})
@@ -270,6 +293,98 @@ def workspace_activity(session):
     raise AssertionError("missing question or usage data")
 
 
+def stale_session(folder, title, project, stored_project=None, stored_agent=None):
+    session = call("create", title=title, agent="local", project=project)
+    db = sqlite3.connect(folder / "test.sqlite", timeout=10)
+    try:
+        with db:
+            if stored_project is not None:
+                db.execute("UPDATE sessions SET project=? WHERE id=?", (stored_project, session["id"]))
+            if stored_agent is not None:
+                db.execute("UPDATE sessions SET agent=? WHERE id=?", (stored_agent, session["id"]))
+    finally:
+        db.close()
+    return session["id"]
+
+
+def verify_project_access(controller, folder):
+    root = folder / "registered"
+    root.mkdir()
+    (root / "README.md").write_text("Managed project")
+    admin = request("/v1/call", dict(method="status"), controller)
+    assert admin["managed_project_access"] is True
+    assert admin["configured_projects"] == []
+    request("/v1/call", dict(method="register_project", id="fixture", title="Fixture project",
+                             root=str(root), agents=["local"]), controller)
+    admin = request("/v1/call", dict(method="status"), controller)
+    assert admin["projects"] == [dict(id="fixture", title="Fixture project", agents=["local"])]
+    assert admin["managed_project_access"] is True
+    assert admin["configured_projects"] == []
+    caps = admin["project_access"]["fixture"]
+    assert caps["files"] and caps["write_files"] and caps["git"] and caps["git_write"]
+    assert caps["terminal"] and not caps["worktrees"]
+    status = call("status")
+    assert status["managed_project_access"] is False
+    assert status["configured_projects"] == []
+    caps = status["project_access"]["fixture"]
+    assert caps["files"] and caps["write_files"] and caps["git"] and caps["git_write"]
+    assert caps["terminal"] and not caps["worktrees"]
+    project_session = call("create", title="项目验收", agent="local", project="fixture")
+    assert project_session["project"] == "fixture"
+    assert call("workspace", session=project_session["id"],
+                action=dict(op="read", path="README.md")) == "Managed project"
+    request("/v1/call", dict(method="set_project_access", project="fixture",
+                             access=dict(read_files=True, write_files=False, git_read=True,
+                                         git_write=False, terminal=False)), controller)
+    admin = request("/v1/call", dict(method="status"), controller)
+    assert admin["managed_project_access"] is True
+    assert admin["configured_projects"] == ["fixture"]
+    status = call("status")
+    assert status["managed_project_access"] is False
+    assert status["configured_projects"] == ["fixture"]
+    for info in (admin, status):
+        caps = info["project_access"]["fixture"]
+        assert caps["files"] is True and caps["write_files"] is False
+        assert caps["git"] is True and caps["git_write"] is False
+        assert caps["terminal"] is False and caps["worktrees"] is False
+    assert status["access"]["local"]["write_files"] is True
+    assert status["access"]["local"]["git_write"] is True
+    assert status["access"]["local"]["terminal"] is True
+    request("/v1/call", dict(method="workspace", session=project_session["id"],
+                             action=dict(op="write", path="README.md", expected="Managed project",
+                                         content="Changed")),
+            os.environ["ASTER_TEST_TOKEN"], expected=400)
+    assert (root / "README.md").read_text() == "Managed project"
+    request("/v1/call", dict(method="create", title="失效项目", agent="local", project="missing"),
+            controller, expected=400)
+    request("/v1/call", dict(method="create", title="移除 Agent", agent="writer", project="fixture"),
+            controller, expected=400)
+    stale = {
+        "invalid project": stale_session(folder, "失效项目会话", "fixture", stored_project="missing"),
+        "removed agent": stale_session(folder, "移除 Agent 会话", "fixture", stored_agent="writer"),
+    }
+    for name, sid in stale.items():
+        request("/v1/call", dict(method="workspace", session=sid,
+                                 action=dict(op="read", path="README.md")),
+                os.environ["ASTER_TEST_TOKEN"], expected=400)
+        print(f"PASS: stale workspace denied ({name})", flush=True)
+
+
+def verify_inbox_and_decision(session):
+    approval = call("workspace", session=session,
+                    action=dict(op="create_file", path="check-approval.txt", content="x"))
+    assert approval["state"] == "pending"
+    notices = call("inbox")
+    waiting = next(n for n in notices
+                   if n["kind"] == "PermissionRequested" and n.get("reference") == approval["id"])
+    assert waiting["waiting"] is True
+    call("decide", id=approval["id"], allow=False)
+    notices = call("inbox")
+    assert next(n for n in notices if n["seq"] == waiting["seq"])["waiting"] is False
+    decided = next(a for a in call("approvals", session=session) if a["id"] == approval["id"])
+    assert decided["state"] == "rejected" and decided["decision"] is False
+
+
 def run(folder, mode):
     controller = secrets.token_hex(24)
     os.environ["ASTER_TEST_CA"] = str(folder / "test.pem")
@@ -277,7 +392,7 @@ def run(folder, mode):
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Proxy) as gateway:
         gateway.socket = tls.wrap_socket(gateway.socket, server_side=True)
         os.environ["ASTER_TEST_PORT"] = str(gateway.server_port)
-        gateway.upstream, process = start(folder, controller)
+        gateway.upstream, process = start(folder, controller, with_projects=mode == "jvm")
         thread = threading.Thread(target=gateway.serve_forever, daemon=True)
         thread.start()
         try:
@@ -301,6 +416,23 @@ def run(folder, mode):
                 apk, = (project / "build/outputs/apk/debug").glob("*.apk")
                 subprocess.run([sys.executable, ROOT / "tests/android_ui.py", apk], check=True)
             elif mode == "jvm":
+                request("/v1/call", dict(method="register_project", id="review", title="Review project",
+                                         root=str(folder / "branch"), agents=["local"]), controller)
+                request("/v1/call", dict(method="set_project_access", project="review",
+                                         access=dict(read_files=True, write_files=False, git_read=True,
+                                                     git_write=False, terminal=False)), controller)
+                status = call("status")
+                assert status["configured_projects"] == ["review"]
+                caps = status["project_access"]["review"]
+                assert caps["files"] is True and caps["write_files"] is False
+                assert caps["git"] is True and caps["git_write"] is False
+                assert caps["terminal"] is False and caps["worktrees"] is False
+                assert status["access"]["local"]["write_files"] is True
+                assert status["access"]["local"]["git_write"] is True
+                os.environ["ASTER_TEST_STALE_PROJECT"] = stale_session(
+                    folder, "失效项目会话", "review", stored_project="missing")
+                os.environ["ASTER_TEST_STALE_AGENT"] = stale_session(
+                    folder, "移除 Agent 会话", "review", stored_agent="writer")
                 reader = enroll(controller, "viewer", "ASTER_TEST_VIEWER")
                 base = ROOT / "target/android-jvm"
                 sdk = base / "sdk"
@@ -320,6 +452,7 @@ def run(folder, mode):
                 ], check=True)
                 revoke(controller, reader, "ASTER_TEST_VIEWER")
             elif mode == "check":
+                verify_project_access(controller, folder)
                 test = gateway.pair_test = PairTest(controller)
                 for proof, expected in [("invalid",404), (test.proof,200)]:
                     with contextlib.closing(http.client.HTTPSConnection(
@@ -336,7 +469,14 @@ def run(folder, mode):
                 print("PASS: simulator-only invitation, enrollment, approval, reuse denial and revocation")
                 run_id = workspace_activity(session)
                 assert call("board")[0]["session"]["id"] == session
+                notices = call("inbox")
+                waiting = next(n for n in notices
+                               if n["kind"] == "WorkflowQuestion" and n.get("reference") == run_id)
+                assert waiting["waiting"] is True
                 call("workflow", action=dict(op="answer", run=run_id, node="scope", text="core"))
+                notices = call("inbox")
+                assert next(n for n in notices if n["seq"] == waiting["seq"])["waiting"] is False
+                verify_inbox_and_decision(session)
                 assert call("workspace", session=session, action=dict(op="read", path="README.md")) == "Draft"
                 assert (android_copy(folder) / "src/main/res/raw/fixture_ca.pem").is_file()
                 revoke(controller, device_id)

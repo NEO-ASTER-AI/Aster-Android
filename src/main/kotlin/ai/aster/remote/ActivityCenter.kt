@@ -25,6 +25,12 @@ private fun typeOf(kind:String)=when(kind) {
     else->NoticeType("会话动态",4)
 }
 
+internal fun noticeWaiting(item:JSONObject):Boolean =
+    if(item.has("waiting")) item.optBoolean("waiting") else typeOf(item.getString("kind")).group==2
+
+internal fun noticeResolved(item:JSONObject):Boolean =
+    typeOf(item.getString("kind")).group==2 && item.has("waiting") && !item.optBoolean("waiting")
+
 internal fun RemoteHost.operation(method:String,op:String,vararg args:Pair<String,Any>):JSONObject {
     val action=JSONObject().put("op",op)
     for ((name,value) in args) action.put(name,value)
@@ -78,8 +84,10 @@ internal fun MainActivity.inbox(client:RemoteHost,initial:Int=0) {
             val item=notices.getJSONObject(i)
             val kind=typeOf(item.getString("kind"))
             val seen=item.getBoolean("seen")
+            val waiting=noticeWaiting(item)
+            val resolved=noticeResolved(item)
             if(!seen)unread++
-            if((current==1 && seen) || (current>1 && current!=kind.group))continue
+            if((current==1 && seen) || (current==2 && !waiting) || (current==3 && kind.group!=3))continue
             total++
             if(total>limit)continue
             val block=card(list)
@@ -87,6 +95,9 @@ internal fun MainActivity.inbox(client:RemoteHost,initial:Int=0) {
             label(head,kind.title,14f).apply{
                 setTextColor(when(kind.group){2->colors.warning;3->colors.danger;0->colors.good;else->colors.tint})
                 flex()
+            }
+            if(resolved)label(head,"已解决",12f).apply{
+                layoutParams=LinearLayout.LayoutParams(-2,-2)
             }
             label(head,format.format(Date(item.getLong("created")*1000)),12f).apply{
                 layoutParams=LinearLayout.LayoutParams(-2,-2)

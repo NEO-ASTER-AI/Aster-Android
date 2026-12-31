@@ -158,14 +158,21 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
                 LinearLayout.LayoutParams(dp(25),dp(25)))
             label(heading,"Agent",17f).apply{ setTypeface(typeface,Typeface.BOLD);flex(8) }
             val state=turn.getString("state")
+            val decision=taskDecision(turn)
             val visibleState=when{
                 state=="running" && turn.pending().isNotEmpty()->"question"
+                state=="running" && decision!=null->if(decision)"approved" else "rejected"
                 state=="running" && !turn.isNull("approval")->"approval"
                 else->state
             }
             label(heading,stateName(visibleState),13f).apply{
                 layoutParams=LinearLayout.LayoutParams(-2,-2)
-                setTextColor(when(visibleState){"completed"->colors.good;"failed"->colors.danger;"question","approval"->colors.warning;else->colors.tint})
+                setTextColor(when(visibleState){
+                    "completed","approved"->colors.good
+                    "failed","rejected"->colors.danger
+                    "question","approval"->colors.warning
+                    else->colors.tint
+                })
             }
             progress(answer,turn,expanded)
             questionReceipts(turn,answer)
@@ -183,8 +190,7 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
                 }
                 small(commands,"停止"){load({client.call("cancel","id" to task)}){}}
             }
-            if(!turn.isNull("approval")&&!turn.isNull("approval_details"))
-                review(client,answer,turn.getString("approval"),turn.getString("approval_details"))
+            taskApproval(client,answer,turn)
         }
         if(top.childCount==0 && bottom) scroll.post{ scroll.scrollTo(0,page.height) }
         else scroll.post { scroll.scrollTo(0,position) }
@@ -208,6 +214,23 @@ internal fun MainActivity.thread(client:RemoteHost,id:String,name:String="对话
         }
     }
     poll(client,id){_,_->refresh()}
+}
+
+internal fun taskDecision(turn:JSONObject):Boolean? =
+    if(turn.has("decision") && !turn.isNull("decision")) turn.getBoolean("decision") else null
+
+internal fun MainActivity.taskApproval(client:RemoteHost,parent:LinearLayout,turn:JSONObject){
+    val decision=taskDecision(turn)
+    if(decision!=null){
+        val item=card(parent)
+        label(item,if(decision)"已批准" else "已拒绝",18f)
+            .setTextColor(if(decision)colors.good else colors.danger)
+        val details=if(turn.isNull("approval_details"))"" else turn.optString("approval_details")
+        if(details.isNotEmpty())label(item,details)
+        return
+    }
+    if(!turn.isNull("approval")&&!turn.isNull("approval_details"))
+        review(client,parent,turn.getString("approval"),turn.getString("approval_details"))
 }
 
 private fun MainActivity.compose(client:RemoteHost,id:String,draft:TurnDraft):(JSONObject?)->Unit {

@@ -4,18 +4,37 @@ import android.app.AlertDialog
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.LinearLayout
 import android.widget.Spinner
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal data class HostProject(val id:String,val title:String,val agents:List<String>)
+
+private fun JSONArray.strings()=List(length()){getString(it)}
+internal fun JSONObject.projects():List<HostProject>{
+    val items=optJSONArray("projects")?:return emptyList()
+    return List(items.length()){i->
+        val item=items.getJSONObject(i)
+        HostProject(item.getString("id"),item.getString("title"),item.getJSONArray("agents").strings())
+    }
+}
+
 private data class Board(
     val info:JSONObject,
     val cards:List<JSONObject>,
     val trash:JSONArray,
     val unread:Int,
-)
+){
+    val agents=info.getJSONArray("agents").strings()
+    val projects=info.projects()
+    fun agentsFor(session:JSONObject):List<String>{
+        val id=session.optString("project")
+        return if(id.isEmpty())agents else projects.find{it.id==id}?.agents.orEmpty()
+    }
+}
 private fun RemoteHost.snapshot():Board{
     val status=call("status").getJSONObject("data")
     val board=call("board").getJSONArray("data")
@@ -66,6 +85,8 @@ internal fun MainActivity.sessions(client:RemoteHost){
     small(actions,"Agent 管理"){agentDirectory(client)}.apply{flex(7)}
     small(actions,"模型用量"){usage(client)}.apply{flex(7)}
     for(i in 0 until actions.childCount)actions.getChildAt(i).setPadding(dp(3),dp(6),dp(3),dp(6))
+    val projects=row(page).apply{visibility=View.GONE}
+    val projectButton=small(projects,"所有项目"){}
     val search=row(page)
     search.setPadding(0,dp(12),0,dp(4))
     val query=field(search,"搜索标题、Agent 或最近的任务").apply {setSingleLine();flex()}
@@ -76,10 +97,29 @@ internal fun MainActivity.sessions(client:RemoteHost){
     var tab=0
     var limit=25
     val tabs=listOf("会话","待处理","归档","回收站")
+    fun includes(session:JSONObject)=client.projectFilter.isEmpty() || session.optString("project")==client.projectFilter
+    fun summary(board:Board){
+        val selected=board.projects.find{it.id==client.projectFilter}
+        projects.visibility=if(board.projects.isEmpty())View.GONE else View.VISIBLE
+        projectButton.text=selected?.title?:"所有项目"
+        val active=board.cards.filter{
+            val session=it.getJSONObject("session")
+            !session.getBoolean("archived") && includes(session)
+        }
+        val pending=active.sumOf{it.optLong("pending")+it.optLong("questions")}
+        val running=active.count{it.optString("state")=="running"}
+        detail.text="在线   ·   ${(selected?.agents?:board.agents).size} 个 Agent   ·   ${roleName(role)}"
+        counts.removeAllViews()
+        metric(counts,active.size.toString(),"活跃会话")
+        metric(counts,"$running","执行中")
+        metric(counts,"$pending","待处理",pending>0)
+        dock.removeAllViews()
+        if(role!="viewer" && board.agents.isNotEmpty())button(dock,"新建会话",true){
+            createSession(client,board.agents,projects=board.projects,initialProject=client.projectFilter)
+        }
+    }
     fun render(){
         val board=model?:return
-        val agents=board.info.getJSONArray("agents")
-        val names=List(agents.length()){agents.getString(it)}
         val paused=agentProfiles(board.info).filter{it.state?.enabled==false}.map{it.name}.toSet()
         val q=query.text.toString().trim()
         cards.removeAllViews()
@@ -93,7 +133,7 @@ internal fun MainActivity.sessions(client:RemoteHost){
         if(tab==3){
             for(i in 0 until board.trash.length()){
                 val item=board.trash.getJSONObject(i)
-                if(!item.getString("title").contains(q,true))continue
+                if(!includes(item)||!item.getString("title").contains(q,true))continue
                 if(++total>limit)continue
                 val group=card(cards)
                 label(group,item.getString("title"),18f)
@@ -105,6 +145,7 @@ internal fun MainActivity.sessions(client:RemoteHost){
         }else{
             for(item in board.cards){
                 val session=item.getJSONObject("session")
+                if(!includes(session))continue
                 val archived=session.getBoolean("archived")
                 if((tab==2)!=archived)continue
                 if(tab==1 && item.optInt("pending")+item.optInt("questions")==0)continue
@@ -139,15 +180,22 @@ internal fun MainActivity.sessions(client:RemoteHost){
                     setTextColor(muted)
                 }
                 val foot=row(group)
-                label(foot,(if(pinned)"已置顶  ·  " else "")+"$agent  ·  ${item.optInt("turns")} 轮",13f).apply{
+                val project=session.optString("project").takeIf{it.isNotEmpty()}?.let{projectId->
+                    board.projects.find{it.id==projectId}?.title?:projectId
+                }
+                val subtitle=listOfNotNull("已置顶".takeIf{pinned},project,agent,"${item.optInt("turns")} 轮")
+                label(foot,subtitle.joinToString("  ·  "),13f).apply{
                     flex()
+                    maxLines=2
                     if(pinned)setTextColor(colors.tint)
                 }
                 if(!archived){
                     small(foot,"打开会话"){thread(client,id,name)}
                     group.setOnClickListener{thread(client,id,name)}
                 }
-                if(role!="viewer") small(foot,"更多"){manageSession(client,session,names,pinned,item.optBoolean("paused"))}
+                if(role!="viewer") small(foot,"更多"){
+                    manageSession(client,session,board.agentsFor(session),pinned,item.optBoolean("paused"))
+                }
                 if(!item.isNull("question_run"))button(group,"查看提问"){
                     workflowDetail(client,item.getString("question_run")){sessions(client)}
                 }
@@ -161,6 +209,18 @@ internal fun MainActivity.sessions(client:RemoteHost){
             tab==3->"回收站为空"
             else->"还没有会话，选择一个 Agent 开始工作。"
         },14f).apply{gravity=Gravity.CENTER;setPadding(0,dp(42),0,0)}
+    }
+    projectButton.setOnClickListener{
+        val board=model?:return@setOnClickListener
+        val choices=listOf("所有项目")+board.projects.map{it.title}
+        val selected=board.projects.indexOfFirst{it.id==client.projectFilter}+1
+        AlertDialog.Builder(this).setTitle("项目").setSingleChoiceItems(choices.toTypedArray(),selected){dialog,index->
+            client.projectFilter=board.projects.getOrNull(index-1)?.id.orEmpty()
+            limit=25
+            dialog.dismiss()
+            summary(board)
+            render()
+        }.show()
     }
     tabs.forEachIndexed{i,text->small(filters,text){tab=i;limit=25;render()}.apply{
         setPadding(dp(2),dp(6),dp(2),dp(6))
@@ -181,19 +241,9 @@ internal fun MainActivity.sessions(client:RemoteHost){
             model=board
             status.text=""
             role=board.info.optString("role","viewer")
-            val agents=board.info.getJSONArray("agents")
-            val names=List(agents.length()){agents.getString(it)}
-            val active=board.cards.filterNot{it.getJSONObject("session").getBoolean("archived")}
-            val pending=active.sumOf{it.optLong("pending")+it.optLong("questions")}
-            val running=active.count{it.optString("state")=="running"}
-            detail.text="在线   ·   ${names.size} 个 Agent   ·   ${roleName(role)}"
+            if(board.projects.none{it.id==client.projectFilter})client.projectFilter=""
             notices.text=if(board.unread==0)"收件箱" else "收件箱  ·  ${board.unread}"
-            counts.removeAllViews()
-            metric(counts,active.size.toString(),"活跃会话")
-            metric(counts,"$running","执行中")
-            metric(counts,"$pending","待处理",pending>0)
-            dock.removeAllViews()
-            if(role!="viewer" && names.isNotEmpty())button(dock,"新建会话",true){createSession(client,names)}
+            summary(board)
             render()
             if(dirty){dirty=false;update()}
         }
@@ -213,12 +263,44 @@ internal fun MainActivity.promptDialog(title:String,hint:String,initial:String="
         .setPositiveButton("确定"){_,_->entry.text.toString().trim().takeIf { it.isNotEmpty() }?.let(accept)}.show()
 }
 
-internal fun MainActivity.createSession(client:RemoteHost,names:List<String>,parent:JSONObject?=null,mode:String="启动子代理"){
+internal fun MainActivity.createSession(
+    client:RemoteHost,names:List<String>,parent:JSONObject?=null,mode:String="启动子代理",
+    projects:List<HostProject> = emptyList(),initialProject:String=client.projectFilter,
+){
+    if(names.isEmpty()){
+        status.text="此项目暂无可用 Agent。"
+        return
+    }
     val kind=when(mode){"任务交接"->"handoff";"侧边会话"->"side";else->"subagent"}
     val body=stack().apply{setPadding(dp(22),dp(4),dp(22),0)}
+    val choices=listOf(HostProject("","Agent 默认目录",names))+projects.mapNotNull{project->
+        val allowed=project.agents.filter{it in names}
+        if(allowed.isEmpty())null else project.copy(agents=allowed)
+    }
+    var project=choices.find{it.id==initialProject}?:choices.first()
+    val projectPicker=if(parent==null && choices.size>1)Spinner(this).apply{
+        label(body,"项目",14f)
+        adapter=ArrayAdapter(this@createSession,android.R.layout.simple_spinner_dropdown_item,choices.map{it.title})
+        body.addView(this,LinearLayout.LayoutParams(-1,dp(48)))
+        setSelection(choices.indexOf(project))
+    }else null
     label(body,"Agent",14f)
     val agent=Spinner(this)
-    agent.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,names)
+    fun selectAgents(preferred:String?){
+        agent.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,project.agents)
+        agent.setSelection(project.agents.indexOf(preferred).coerceAtLeast(0))
+    }
+    selectAgents(parent?.optString("agent"))
+    projectPicker?.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+        override fun onItemSelected(view:AdapterView<*>?,item:View?,position:Int,id:Long){
+            val selected=choices[position]
+            if(selected==project)return
+            val preferred=agent.selectedItem?.toString()
+            project=selected
+            selectAgents(preferred)
+        }
+        override fun onNothingSelected(view:AdapterView<*>?){}
+    }
     body.addView(agent,LinearLayout.LayoutParams(-1,dp(48)))
     val title=field(body,"会话标题")
     if(parent!=null && kind!="subagent")label(body,"新会话会复制已完成的对话，请确认所选 Agent 有权访问。",14f)
@@ -233,7 +315,11 @@ internal fun MainActivity.createSession(client:RemoteHost,names:List<String>,par
                 return@setPositiveButton
             }
             load({
-                (if(parent==null)client.call("create","title" to value,"agent" to selected)
+                (if(parent==null){
+                    val args=mutableListOf<Pair<String,Any>>("title" to value,"agent" to selected)
+                    if(project.id.isNotEmpty())args.add("project" to project.id)
+                    client.call("create",*args.toTypedArray())
+                }
                 else client.call("branch","session" to parent.getString("id"),"kind" to kind,"agent" to selected,
                     "title" to value,"prompt" to (task?.takeIf{it.isNotEmpty()}?:JSONObject.NULL))).getJSONObject("data")
             }){thread(client,it.getString("id"),value)}
@@ -244,9 +330,13 @@ private fun MainActivity.manageSession(client:RemoteHost,item:JSONObject,names:L
     val name=item.getString("title")
     val id=item.getString("id")
     val archived=item.getBoolean("archived")
-    val options=if(archived)arrayOf("恢复会话","移入回收站")else arrayOf(
-        if(pinned)"取消置顶" else "置顶会话",if(paused)"恢复队列" else "暂停队列",
-        "重命名","复制分支","启动子代理","任务交接","侧边会话","归档会话","移入回收站")
+    val options=if(archived)arrayOf("恢复会话","移入回收站")else buildList{
+        add(if(pinned)"取消置顶" else "置顶会话")
+        add(if(paused)"恢复队列" else "暂停队列")
+        add("重命名")
+        if(names.isNotEmpty())addAll(listOf("复制分支","启动子代理","任务交接","侧边会话"))
+        add("归档会话")
+    }.toTypedArray()
     AlertDialog.Builder(this).setTitle(name).setItems(options){_,index->
         when(options[index]){
             "置顶会话","取消置顶"->load({client.call("pin","session" to id,"pinned" to !pinned)}){sessions(client)}

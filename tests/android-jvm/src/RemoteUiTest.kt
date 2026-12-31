@@ -69,6 +69,12 @@ class RemoteUiTest {
         main.idle()
     }
 
+    private fun git(vararg args:String):Pair<Int,String> {
+        val process=ProcessBuilder("git",*args).redirectErrorStream(true).start()
+        val output=process.inputStream.bufferedReader().use{it.readText()}.trim()
+        return process.waitFor() to output
+    }
+
     // Only the test JVM trusts this fixture CA. No changes to the app or device.
     private fun trustLoopback():File {
         val ca = File(requireNotNull(System.getenv("ASTER_TEST_CA"))).inputStream().use {
@@ -145,6 +151,463 @@ class RemoteUiTest {
         draft.accept(next)
         assertTrue(draft.files.isEmpty())
         assertTrue(draft.text.isEmpty())
+    }
+
+    @Test fun inboxWaitingFieldFallsBackToKindWhenMissing() {
+        assertTrue(noticeWaiting(JSONObject().put("kind","AgentQuestion")))
+        assertTrue(noticeWaiting(JSONObject().put("kind","PermissionRequested")))
+        assertTrue(noticeWaiting(JSONObject().put("kind","WorkflowQuestion")))
+        assertFalse(noticeWaiting(JSONObject().put("kind","TaskCompleted")))
+        assertFalse(noticeWaiting(JSONObject().put("kind","AgentQuestion").put("waiting",false)))
+        assertTrue(noticeWaiting(JSONObject().put("kind","AgentQuestion").put("waiting",true)))
+        assertTrue(noticeWaiting(JSONObject().put("kind","TaskCompleted").put("waiting",true)))
+        assertTrue(noticeResolved(JSONObject().put("kind","AgentQuestion").put("waiting",false)))
+        assertFalse(noticeResolved(JSONObject().put("kind","AgentQuestion")))
+        assertFalse(noticeResolved(JSONObject().put("kind","TaskCompleted").put("waiting",false)))
+    }
+
+    @Test fun inboxUsesWaitingAndShowsResolvedNoticesAsHistory() {
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        val title="待办状态 "+UUID.randomUUID().toString().take(8)
+        val sid=client.call("create","agent" to "local","title" to title).getJSONObject("data").getString("id")
+        var approvalId:String?=null
+        try{
+            val approval=client.workspace(sid,"create_file",
+                "path" to "pending-"+UUID.randomUUID().toString().take(8)+".txt","content" to "x")
+                .getJSONObject("data")
+            approvalId=approval.getString("id")
+            assertEquals("pending",approval.getString("state"))
+            val inbox=client.call("inbox").getJSONArray("data")
+            val notice=(0 until inbox.length()).map{inbox.getJSONObject(it)}.first{it.getString("session")==sid}
+            assertTrue(notice.getBoolean("waiting"))
+            app.role=client.call("status").getJSONObject("data").getString("role")
+            app.inbox(client)
+            click("待办")
+            waitFor(title)
+            client.call("decide","id" to approvalId,"allow" to false)
+            until("resolved notice"){
+                val items=client.call("inbox").getJSONArray("data")
+                (0 until items.length()).any{items.getJSONObject(it).let{it.getString("session")==sid && !it.getBoolean("waiting")}}
+            }
+            app.inbox(client)
+            waitFor(title)
+            waitFor("已解决")
+            click("待办")
+            main.idle()
+            assertFalse(views().filterIsInstance<TextView>().any{it.text.toString()==title})
+            click("全部")
+            waitFor(title)
+        }finally{
+            controller.pause().stop().destroy()
+            approvalId?.let{id->runCatching{client.call("decide","id" to id,"allow" to false)}}
+            runCatching{
+                client.call("archive","session" to sid,"archived" to true)
+                client.call("delete","session" to sid)
+            }
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun decidedTaskShowsResultWithoutApprovalButtons() {
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val client=RemoteHost(app,"https://example.org","token",null,null)
+        try{
+            app.role="maintainer"
+            val details=JSONObject().put("path","README.md").toString()
+            for((allow,label) in listOf(true to "已批准",false to "已拒绝")){
+                val turn=JSONObject().put("approval","approval-1").put("approval_details",details)
+                    .put("decision",allow)
+                val parent=app.stack()
+                app.page.addView(parent)
+                app.taskApproval(client,parent,turn)
+                main.idle()
+                assertTrue(views().filterIsInstance<TextView>().any{it.text.toString()==label})
+                assertTrue(views().filterIsInstance<Button>().none{it.text.toString() in listOf("批准一次","拒绝")})
+            }
+            val pending=JSONObject().put("approval","approval-2").put("approval_details",details)
+            val parent=app.stack()
+            app.page.addView(parent)
+            app.taskApproval(client,parent,pending)
+            main.idle()
+            assertTrue(views().filterIsInstance<Button>().any{it.text.toString()=="批准一次"})
+            assertTrue(views().filterIsInstance<Button>().any{it.text.toString()=="拒绝"})
+            assertNull(taskDecision(JSONObject()))
+            assertNull(taskDecision(JSONObject().put("decision",JSONObject.NULL)))
+            assertEquals(true,taskDecision(JSONObject().put("decision",true)))
+            assertEquals(false,taskDecision(JSONObject().put("decision",false)))
+        }finally{
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun workspaceAccessUsesConfiguredOverrideAndFailsClosedWhenMissing() {
+        val broad=JSONObject().put("files",true).put("write_files",true)
+            .put("git",true).put("git_write",true).put("terminal",true)
+        val narrow=JSONObject().put("files",true).put("write_files",false)
+            .put("git",true).put("git_write",false).put("terminal",false)
+        val projectList=JSONArray().put(JSONObject().put("id","review").put("title","Review")
+            .put("agents",JSONArray().put("local")))
+        fun status()=JSONObject().put("agents",JSONArray().put("local"))
+            .put("access",JSONObject().put("local",broad))
+            .put("projects",projectList)
+        val plain=JSONObject().put("agent","local")
+        val scoped=JSONObject().put("agent","local").put("project","review")
+        assertEquals(broad.toString(),workspaceAccess(status(),plain).toString())
+        val old=status()
+        assertEquals(broad.toString(),workspaceAccess(old,scoped).toString())
+        val invalid=JSONObject().put("agent","local").put("project","missing")
+        val removed=JSONObject().put("agent","writer").put("project","review")
+        assertEquals(0,workspaceAccess(old,invalid).length())
+        assertEquals(0,workspaceAccess(old,removed).length())
+        val configured=status().put("configured_projects",JSONArray().put("review"))
+            .put("project_access",JSONObject().put("review",narrow))
+        val caps=workspaceAccess(configured,scoped)
+        assertTrue(caps.getBoolean("files"))
+        assertFalse(caps.getBoolean("write_files"))
+        assertFalse(caps.getBoolean("git_write"))
+        assertFalse(caps.getBoolean("terminal"))
+        val unconfigured=status().put("configured_projects",JSONArray())
+            .put("project_access",JSONObject().put("review",narrow))
+        assertEquals(broad.toString(),workspaceAccess(unconfigured,scoped).toString())
+        val missing=status().put("configured_projects",JSONArray().put("review"))
+            .put("project_access",JSONObject())
+        val closed=workspaceAccess(missing,scoped)
+        assertFalse(closed.optBoolean("files",false))
+        assertFalse(closed.optBoolean("write_files",false))
+        assertFalse(closed.optBoolean("git",false))
+        assertFalse(closed.optBoolean("git_write",false))
+        assertFalse(closed.optBoolean("terminal",false))
+        val managedMissing=status().put("managed_project_access",true)
+            .put("project_access",JSONObject())
+        assertFalse(workspaceAccess(managedMissing,scoped).optBoolean("files",false))
+        val managed=status().put("managed_project_access",true)
+            .put("project_access",JSONObject().put("review",narrow))
+        assertFalse(workspaceAccess(managed,scoped).optBoolean("write_files",true))
+        val overridden=status()
+            .put("configured_projects",JSONArray().put("review"))
+            .put("project_access",JSONObject().put("review",broad))
+        assertEquals(0,workspaceAccess(overridden,invalid).length())
+        assertEquals(0,workspaceAccess(overridden,removed).length())
+        val managedProjects=status()
+            .put("managed_project_access",true)
+            .put("project_access",JSONObject().put("review",broad))
+        assertEquals(0,workspaceAccess(managedProjects,invalid).length())
+        assertEquals(0,workspaceAccess(managedProjects,removed).length())
+    }
+
+    @Test fun workspaceAccessFailsClosedWhenModernProtocolOmitsProjects() {
+        val broad=JSONObject().put("files",true).put("write_files",true)
+            .put("git",true).put("git_write",true).put("terminal",true)
+        fun status()=JSONObject().put("agents",JSONArray().put("local"))
+            .put("access",JSONObject().put("local",broad))
+        val scoped=JSONObject().put("agent","local").put("project","review")
+        val modern=listOf(
+            JSONObject().put("configured_projects",JSONArray()),
+            JSONObject().put("managed_project_access",false),
+            JSONObject().put("project_access",JSONObject()),
+            JSONObject().put("configured_projects",JSONArray())
+                .put("managed_project_access",false).put("project_access",JSONObject()),
+        )
+        for(fields in modern){
+            val missing=status()
+            val empty=status().put("projects",JSONArray())
+            for(key in fields.keys()){
+                missing.put(key,fields.get(key))
+                empty.put(key,fields.get(key))
+            }
+            assertEquals("missing projects $fields",0,workspaceAccess(missing,scoped).length())
+            assertEquals("empty projects $fields",0,workspaceAccess(empty,scoped).length())
+        }
+    }
+
+    @Test fun workspaceAccessKeepsLegacyFallbackWithoutModernFields() {
+        val broad=JSONObject().put("files",true).put("write_files",true)
+            .put("git",true).put("git_write",true).put("terminal",true)
+        fun status()=JSONObject().put("agents",JSONArray().put("local"))
+            .put("access",JSONObject().put("local",broad))
+        val scoped=JSONObject().put("agent","local").put("project","review")
+        assertEquals(broad.toString(),workspaceAccess(status(),scoped).toString())
+        assertEquals(broad.toString(),
+            workspaceAccess(status().put("projects",JSONArray()),scoped).toString())
+        val projectList=JSONArray().put(JSONObject().put("id","review").put("title","Review")
+            .put("agents",JSONArray().put("local")))
+        val withProjects=status().put("projects",projectList)
+        assertEquals(broad.toString(),workspaceAccess(withProjects,scoped).toString())
+        assertEquals(0,workspaceAccess(withProjects,
+            JSONObject().put("agent","local").put("project","missing")).length())
+        assertEquals(0,workspaceAccess(withProjects,
+            JSONObject().put("agent","writer").put("project","review")).length())
+    }
+
+    @Test fun pendingPushRecognizesOnlyPendingGitPush() {
+        fun approval(state:String,details:String)=JSONArray().put(
+            JSONObject().put("kind","git").put("state",state).put("details",details))
+        val push=JSONObject().put("change",JSONObject().put("operation","push")).toString()
+        assertTrue(pendingPush(approval("pending",push)))
+        assertFalse(pendingPush(approval("completed",push)))
+        val commit=JSONObject().put("change",JSONObject().put("operation","commit")
+            .put("message","x")).toString()
+        assertFalse(pendingPush(approval("pending",commit)))
+        assertFalse(pendingPush(approval("pending","{")))
+    }
+
+    @Test fun pendingPushTreatsApprovedGitPushAsInFlight() {
+        fun approval(state:String,details:String)=JSONArray().put(
+            JSONObject().put("kind","git").put("state",state).put("details",details))
+        val push=JSONObject().put("change",JSONObject().put("operation","push")).toString()
+        assertTrue(pendingPush(approval("approved",push)))
+        val commit=JSONObject().put("change",JSONObject().put("operation","commit")
+            .put("message","x")).toString()
+        assertFalse(pendingPush(approval("approved",commit)))
+        for(state in listOf("completed","rejected","failed","interrupted"))
+            assertFalse(state,pendingPush(approval(state,push)))
+    }
+
+    @Test fun viewerCanOpenGitPanelWithoutPushOrWriteActions() {
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val viewer=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_VIEWER")),null,null)
+        val sid=requireNotNull(System.getenv("ASTER_TEST_SESSION"))
+        try{
+            val status=viewer.call("status").getJSONObject("data")
+            assertEquals("viewer",status.getString("role"))
+            val sessions=viewer.call("sessions").getJSONArray("data")
+            val session=(0 until sessions.length()).map{sessions.getJSONObject(it)}
+                .first{it.getString("id")==sid}
+            val access=workspaceAccess(status,session)
+            assertTrue(access.optBoolean("files"))
+            assertTrue(access.optBoolean("git"))
+            assertFalse(access.optBoolean("write_files"))
+            assertFalse(access.optBoolean("git_write"))
+            assertFalse(access.optBoolean("terminal"))
+            app.role="viewer"
+            app.workspace(viewer,sid)
+            click("Git 与工作树")
+            waitFor("状态")
+            assertTrue(views().filterIsInstance<Button>().any{it.text.toString()=="状态"})
+            assertTrue(views().filterIsInstance<Button>().none{
+                it.text.toString() in listOf("申请变更","推送当前分支","推送待审批")
+            })
+            assertTrue(viewer.workspace(sid,"git_status").getString("data").startsWith("## "))
+            val denied=runCatching{viewer.workspace(sid,"git_write","change" to JSONObject().put("operation","push"))}
+            assertTrue(denied.isFailure)
+            assertEquals("HTTP 403",denied.exceptionOrNull()?.message)
+        }finally{
+            controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun gitPanelPushesCurrentBranchThroughExistingApproval() {
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        val sid=requireNotNull(System.getenv("ASTER_TEST_SESSION"))
+        val repo=requireNotNull(System.getenv("ASTER_TEST_GIT_REPO"))
+        val remote=requireNotNull(System.getenv("ASTER_TEST_GIT_REMOTE"))
+        val branch=requireNotNull(System.getenv("ASTER_TEST_GIT_BRANCH"))
+        var approvalId:String?=null
+        try{
+            app.role=client.call("status").getJSONObject("data").getString("role")
+            val head=git("-C",repo,"rev-parse","HEAD").second
+            assertNotEquals(0,git("--git-dir",remote,"show-ref","--verify","--quiet","refs/heads/$branch").first)
+            app.workspace(client,sid)
+            click("Git 与工作树")
+            click("推送当前分支")
+            waitFor("批准一次")
+            val approvals=client.call("approvals","session" to sid).getJSONArray("data")
+            val pending=(0 until approvals.length()).map{approvals.getJSONObject(it)}
+                .first{it.getString("kind")=="git" && it.getString("state")=="pending"}
+            approvalId=pending.getString("id")
+            val details=JSONObject(pending.getString("details"))
+            val change=details.getJSONObject("change")
+            assertEquals(1,change.length())
+            assertEquals("push",change.getString("operation"))
+            assertFalse(change.has("remote"))
+            assertFalse(change.has("force"))
+            assertFalse(change.has("branch"))
+            assertFalse(change.has("path"))
+            assertEquals(head,details.getString("head"))
+            assertEquals(branch,details.getString("branch"))
+            assertEquals("origin",details.getString("remote"))
+            assertEquals("refs/heads/$branch",details.getString("upstream_ref"))
+            assertTrue(details.getString("push_url_sha256").matches(Regex("[0-9a-f]{64}")))
+            assertFalse(details.toString().contains(remote))
+            fun pendingPushes():Int {
+                val rows=client.call("approvals","session" to sid).getJSONArray("data")
+                return (0 until rows.length()).count{row->
+                    val item=rows.getJSONObject(row)
+                    item.optString("kind")=="git" && item.optString("state")=="pending" &&
+                        runCatching{JSONObject(item.getString("details")).getJSONObject("change")
+                            .getString("operation")=="push"}.getOrDefault(false)
+                }
+            }
+            assertEquals(1,pendingPushes())
+            assertNotEquals(0,git("--git-dir",remote,"show-ref","--verify","--quiet","refs/heads/$branch").first)
+            click("工作区")
+            waitFor("Git 与工作树")
+            click("Git 与工作树")
+            until("pending push control"){
+                views().filterIsInstance<Button>().any{it.text.toString()=="推送待审批" && !it.isEnabled}
+            }
+            val pendingButton=views().filterIsInstance<Button>().first{it.text.toString()=="推送待审批"}
+            assertFalse(pendingButton.isEnabled)
+            assertTrue(views().filterIsInstance<Button>().none{
+                it.text.toString()=="推送当前分支" && it.isEnabled
+            })
+            pendingButton.performClick()
+            main.idle()
+            assertEquals(1,pendingPushes())
+            click("‹")
+            waitFor("Git 与工作树")
+            click("‹")
+            waitFor("批准一次")
+            click("批准一次")
+            until("remote branch pushed"){
+                val (code,out)=git("--git-dir",remote,"rev-parse","--verify","refs/heads/$branch")
+                code==0 && out==head
+            }
+            until("push approval decided"){
+                val rows=client.call("approvals","session" to sid).getJSONArray("data")
+                (0 until rows.length()).any{rows.getJSONObject(it).let{
+                    it.getString("id")==approvalId && it.getString("state")=="completed" &&
+                        it.optBoolean("decision")
+                }}
+            }
+            assertEquals(head,git("-C",repo,"rev-parse","HEAD").second)
+        }finally{
+            controller.pause().stop().destroy()
+            approvalId?.let{id->runCatching{client.call("decide","id" to id,"allow" to false)}}
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun projectFilterControlsSessionCreationAndWorkspace() {
+        val trust = trustLoopback()
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        app = controller.get()
+        val origin = "https://localhost:" + requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client = RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        var created: String? = null
+        try {
+            app.sessions(client)
+            click("所有项目")
+            val choices = requireNotNull(dialog()?.listView)
+            assertEquals("Review project", choices.adapter.getItem(1).toString())
+            assertTrue(choices.performItemClick(choices.getChildAt(1),1,1L))
+            main.idle()
+            waitFor("Review project")
+            assertFalse(views().filterIsInstance<TextView>().any { it.text.toString()=="界面验收" })
+            click("新建会话")
+            field().setText("Scoped Android session")
+            click("创建")
+            waitFor("Scoped Android session")
+            val sessions = client.call("sessions").getJSONArray("data")
+            val scoped = (0 until sessions.length()).map{sessions.getJSONObject(it)}
+                .first{it.getString("title")=="Scoped Android session"}
+            created = scoped.getString("id")
+            assertEquals("review",scoped.getString("project"))
+            val text = client.call("workspace","session" to scoped.getString("id"),
+                "action" to JSONObject().put("op","read").put("path","README.md")).getString("data")
+            assertEquals("Project checkout",text)
+            val status=client.call("status").getJSONObject("data")
+            val configured=status.getJSONArray("configured_projects")
+            assertTrue((0 until configured.length()).any{configured.getString(it)=="review"})
+            val caps=status.getJSONObject("project_access").getJSONObject("review")
+            assertTrue(caps.getBoolean("files"))
+            assertFalse(caps.getBoolean("write_files"))
+            assertTrue(caps.getBoolean("git"))
+            assertFalse(caps.getBoolean("git_write"))
+            assertFalse(caps.getBoolean("terminal"))
+            val agent=status.getJSONObject("access").getJSONObject("local")
+            assertTrue(agent.getBoolean("write_files"))
+            assertTrue(agent.getBoolean("git_write"))
+            val access=workspaceAccess(status,scoped)
+            assertTrue(access.optBoolean("files"))
+            assertFalse(access.optBoolean("write_files"))
+            assertFalse(access.optBoolean("git_write"))
+            app.role=status.getString("role")
+            app.workspace(client,scoped.getString("id"))
+            waitFor("文件浏览与搜索")
+            assertTrue(views().filterIsInstance<Button>().any{it.text.toString()=="Git 与工作树"})
+            assertTrue(views().filterIsInstance<Button>().none{it.text.toString()=="终端"})
+            click("Git 与工作树")
+            waitFor("状态")
+            assertTrue(views().filterIsInstance<Button>().none{
+                it.text.toString() in listOf("申请变更","推送当前分支","推送待审批")
+            })
+            click("‹")
+            waitFor("文件浏览与搜索")
+            click("文件浏览与搜索")
+            waitFor("README.md")
+            click("README.md")
+            waitFor("Project checkout")
+            assertTrue(views().filterIsInstance<Button>().none{
+                it.text.toString() in listOf("编辑文件","申请删除")
+            })
+        } finally {
+            controller.pause().stop().destroy()
+            created?.let {
+                client.call("archive","session" to it,"archived" to true)
+                client.call("delete","session" to it)
+            }
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
+    }
+
+    @Test fun staleProjectAndRemovedAgentWorkspaceFailsClosed() {
+        val trust=trustLoopback()
+        val controller=Robolectric.buildActivity(MainActivity::class.java).setup()
+        app=controller.get()
+        val origin="https://localhost:"+requireNotNull(System.getenv("ASTER_TEST_PORT"))
+        val client=RemoteHost(app,origin,requireNotNull(System.getenv("ASTER_TEST_TOKEN")),null,null)
+        val cases=listOf(
+            "invalid project" to requireNotNull(System.getenv("ASTER_TEST_STALE_PROJECT")),
+            "removed agent" to requireNotNull(System.getenv("ASTER_TEST_STALE_AGENT")),
+        )
+        try{
+            val status=client.call("status").getJSONObject("data")
+            assertTrue(status.getJSONArray("projects").length()>0)
+            val sessions=client.call("sessions").getJSONArray("data")
+            val rows=(0 until sessions.length()).map{sessions.getJSONObject(it)}
+            for((name,id) in cases){
+                val session=rows.first{it.getString("id")==id}
+                val access=workspaceAccess(status,session)
+                for(cap in listOf("files","write_files","git","git_write","terminal"))
+                    assertFalse("$name $cap",access.optBoolean(cap,false))
+                val denied=runCatching{client.workspace(id,"read","path" to "README.md")}
+                assertTrue("$name denied",denied.isFailure)
+                assertEquals("$name protocol","HTTP 400",denied.exceptionOrNull()?.message)
+                app.role=status.getString("role")
+                app.workspace(client,id)
+                waitFor("此 Agent 没有已开启的工作区工具。")
+                assertTrue("$name tools",views().filterIsInstance<Button>().none{
+                    it.text.toString() in listOf("文件浏览与搜索","Git 与工作树","终端")
+                })
+            }
+        }finally{
+            controller.pause().stop().destroy()
+            trust.delete()
+            System.clearProperty("javax.net.ssl.trustStore")
+            System.clearProperty("javax.net.ssl.trustStoreType")
+        }
     }
 
     @Test
